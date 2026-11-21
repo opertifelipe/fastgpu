@@ -49,10 +49,14 @@ impl Api {
         })
     }
     pub async fn request(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value> {
+        self.request_url(method, &format!("{}{path}", self.base), body)
+            .await
+    }
+    async fn request_url(&self, method: Method, url: &str, body: Option<&Value>) -> Result<Value> {
         for attempt in 0..3 {
             let mut request = self
                 .http
-                .request(method.clone(), format!("{}{path}", self.base))
+                .request(method.clone(), url)
                 .timeout(Duration::from_secs(45))
                 .bearer_auth(&self.key)
                 .header("Content-Type", "application/json");
@@ -99,6 +103,25 @@ impl Api {
             .into());
         }
         bail!("RunPod: retries exhausted")
+    }
+    pub async fn balance(&self) -> Result<f64> {
+        let url = reqwest::Url::parse(&self.base)?.join("/graphql")?;
+        let response = self
+            .request_url(
+                Method::POST,
+                url.as_str(),
+                Some(&json!({"query": "query { myself { clientBalance } }"})),
+            )
+            .await?;
+        if response["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty())
+        {
+            bail!("RunPod balance query failed; check your API key and account permissions");
+        }
+        response["data"]["myself"]["clientBalance"]
+            .as_f64()
+            .context("RunPod returned a missing or invalid account balance")
     }
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         Ok(serde_json::from_value(

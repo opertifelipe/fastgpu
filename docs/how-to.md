@@ -718,12 +718,12 @@ There are three distinct artifacts:
 | Artifact | Where it runs | What it contains |
 | --- | --- | --- |
 | Native `fastgpu` executable | Local Linux machine or container | Compiled client and internal worker code |
-| npm `.tgz` | Installed on the user's local machine | Native executable, Node launcher, metadata, logo, license, docs |
+| npm `.tgz` | Installed on the user's local machine | Native executable, Node launcher, metadata, logo, license, docs, matching project sources |
 | CUDA container image | RunPod | Worker executable, SSH, Supervisor, inference engines, runtime libraries |
 
 Publishing one artifact does not publish the other two or update a running Pod. The npm package does not contain model weights, CUDA engines, SSH private keys, or RunPod credentials. Node is required to launch the npm-installed command; the separately installed native executable does not need Node or Cargo at runtime.
 
-The current repository's `package.json` sets `private: true`. It supports local packing/installation and deliberately prevents registry publication. Its platform metadata restricts the archive to Linux x64 with glibc. Do not present `npm install -g fastgpu` from an unspecified public registry as the current installation procedure: the supported distribution here is the local archive until a maintainer deliberately publishes an owned package name.
+The public npm package is installed with `npm install -g fastgpu`. Its platform metadata restricts the archive to Linux x64 with glibc. The repository also supports local packing and installation. npm distribution versions are independent of the CLI/worker compatibility version in `package.json` under `fastgpu.cliVersion`.
 
 ## 30. npm files and lifecycle
 
@@ -753,7 +753,7 @@ The `bin` mapping connects the public command name to the launcher:
 }
 ```
 
-This is a fragment of the manifest, not its replacement. The package name can later be scoped while the installed command remains `fastgpu`. The actual `files` allowlist includes the launcher, executable, logo, `docs/`, and `DESIGN.md`; npm also includes standard metadata/readme/license files. It does not include the entire repository. Read [npm's manifest reference](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/) when changing `bin`, `files`, platform fields, or publication settings.
+This is a fragment of the manifest, not its replacement. The package name can later be scoped while the installed command remains `fastgpu`. The `files` allowlist includes the launcher, executable, logo, the two public manuals, design notes, and matching Rust sources, tests, lockfile, and build scripts; npm also includes standard metadata/readme/license files. It does not include the entire repository. Read [npm's manifest reference](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/) when changing `bin`, `files`, platform fields, or publication settings.
 
 ### The prepack hook, step by step
 
@@ -761,11 +761,12 @@ This is a fragment of the manifest, not its replacement. The package name can la
 
 1. Requires Linux x64 on the packaging machine.
 2. Runs `cargo metadata --no-deps --format-version 1 --locked` and finds the Rust package named `fastgpu`.
-3. Requires Cargo's version and `package.json`'s version to agree.
+3. Requires Cargo's version and `package.json`'s `fastgpu.cliVersion` to agree.
 4. Builds with `make build`, or accepts `FASTGPU_NPM_BINARY` when a prebuilt executable is supplied.
 5. Checks the ELF magic, 64-bit/little-endian format, and x86-64 machine identifier.
 6. Runs the binary's `--version` and compares the exact version string.
-7. Copies it to `npm/bin/fastgpu` and sets executable permissions for both binary and launcher.
+7. Rejects personal home paths embedded in the binary, allowing the standard `/home/gpu` container path.
+8. Copies it to `npm/bin/fastgpu` and sets executable permissions for both binary and launcher.
 
 `FASTGPU_NPM_BINARY` skips the compilation step, not Cargo metadata or validation. Cargo is therefore still required on this project's packaging machine. It is not required on the consumer's machine when installing the resulting archive.
 
@@ -803,7 +804,7 @@ GPU_CONFIG_DIR="$package_test_dir/profile" "$package_test_dir/bin/fastgpu" --ver
 GPU_CONFIG_DIR="$package_test_dir/profile" "$package_test_dir/bin/fastgpu" --help
 ```
 
-Inspect the resulting `package_test_dir` and remove that temporary directory when done. `tests/npm.test.cjs` validates argument/environment/stream handling, process identity, signals, exit status, and launcher errors. `tests/npm-package.test.cjs` verifies archive files and permissions and performs an offline temporary installation. It currently also asserts `private: true`; a deliberate public release must update that expectation to match the new release policy.
+Inspect the resulting `package_test_dir` and remove that temporary directory when done. `tests/npm.test.cjs` validates argument/environment/stream handling, process identity, signals, exit status, and launcher errors. `tests/npm-package.test.cjs` verifies archive files and permissions and performs an offline temporary installation. It also checks the public publication policy, matching CLI version, and rejection of binaries containing personal build paths.
 
 ### Native compatibility is part of the package
 
@@ -815,120 +816,57 @@ For broader native distribution, one possible future design is a small platform-
 
 ## 31. Publishing a public release
 
-This section is a maintainer workflow. It explains the changes and commands required for publication; npm publication remains disabled until you deliberately apply them. Publishing source, publishing an npm binary archive, and publishing the worker image are separate operations.
+### Automatic releases
 
-### Step 1: choose an owned name and prepare source
+[Publish npm](https://github.com/opertifelipe/fastgpu/blob/main/.github/workflows/publish-npm.yml) runs on every push to `main` and can also be started manually. It uses GitHub-hosted runners and npm OIDC trusted publishing, with `contents: read` and `id-token: write` permissions. No long-lived npm credential is needed in GitHub.
 
-Use a package name you control. A scope such as `@your-scope/fastgpu` distinguishes ownership while keeping `bin.fastgpu` as the shell command. Replace `your-scope` with your actual lowercase npm username or organization; do not assume that the unscoped `fastgpu` name is available.
+In the npm package settings, authorize the following trusted publisher:
 
-Prepare a reviewed source commit and corresponding release notes. The project declares GPL-3.0-only in its manifests; include [LICENSE](../LICENSE) and arrange access to the matching source and build instructions when distributing its binary. A link to a moving branch is not an exact record of what produced a release. Versioned source, `Cargo.lock`, build inputs, and an image digest make the release reproducible and inspectable.
+- Provider: GitHub Actions
+- Organization or user: `opertifelipe`
+- Repository: `fastgpu`
+- Workflow filename: `publish-npm.yml`
+- Environment name: leave empty
+- Allowed action: direct `npm publish`
 
-### Step 2: opt into public npm publication
+The workflow queues releases, reads the latest npm version, and selects the greater of the source manifest version and the next published patch version. Registry failures stop the release. If the latest publication already records the same source commit, a retry skips publication. The selected version is written only in the workflow checkout, without a generated commit or push loop.
 
-In a release checkout, these commands express the intended manifest changes:
+Each release runs Rust formatting, tests, and Clippy; builds the CLI using the Dockerfile's Debian Bookworm stage with path remapping; runs the npm installation/launcher tests; and publishes the checked archive with provenance. `fastgpu.commit` in the published metadata identifies the source commit. The archive also carries the matching project sources, Cargo lockfile, build scripts, and GPL license.
 
-```sh
-npm pkg set 'name=@your-scope/fastgpu'
-npm pkg delete private
-npm pkg set 'publishConfig.access=public'
-npm pkg set 'publishConfig.registry=https://registry.npmjs.org/'
-```
+### CLI and image compatibility
 
-Retain `bin`, `files`, `os`, `cpu`, `libc`, `engines`, license, and scripts unless you have a tested reason to change them. A scope does not require renaming the Rust crate: `build-npm.cjs` intentionally locates Cargo's `fastgpu` package. `private: true` blocks publishing even when `--access public` is supplied; removing that guard is a deliberate release change. See [npm's `private` and `publishConfig` fields](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/#private).
+The npm distribution version is independent of `fastgpu.cliVersion`. The packaging hook compares the latter with Cargo and the actual executable. Packaging-only releases do not change `fastgpu --version` and remain compatible with the existing worker image.
 
-Review the current `docs/` allowlist too. It includes all files underneath that directory, including working notes if present. For a public release, choose the intended public documentation explicitly and update the archive-file expectations accordingly. Git ignore rules alone are not a substitute for inspecting the resulting tarball.
+When worker behavior or its protocol requires a new CLI version, update Cargo.toml, the root Cargo.lock entry, `fastgpu.cliVersion`, the default Docker image/tag/label, version fixtures, and documentation together. Build, validate, and publish the corresponding GPU image before distributing a client that requires it. The npm workflow builds only the CLI stage; it does not publish or replace GPU images or running Pods.
 
-### Step 3: synchronize release versions
+### Manual publication
 
-For a new patch release, for example `0.3.1`, update the npm version without an automatic Git commit/tag:
-
-```sh
-npm version 0.3.1 --no-git-tag-version
-```
-
-This changes npm metadata only. In this repository also update and review:
-
-| Location | Release-sensitive value |
-| --- | --- |
-| `Cargo.toml` | Rust package version; generates `CARGO_PKG_VERSION` |
-| `Cargo.lock` | Root package metadata consistent with the manifest |
-| `package.json` | Matching npm version and publication policy |
-| `src/config.rs` | Default matching worker-image tag when releasing a new version |
-| `Makefile`, `docker/Dockerfile` | Default image tag and image version label |
-| `tests/cli.rs`, `src/tests.rs` | Literal version expectations and SSH version fixtures |
-| `tests/npm-package.test.cjs` | Private/public policy and intended archive-file expectations |
-| Documentation | Download filenames, image references, examples, and validation record |
-
-Regenerate/update the Cargo lockfile as needed for the changed root package and review its diff; do not accidentally fold unrelated dependency upgrades into the release. Then run the locked checks. The packaging hook refuses a mismatch between Cargo, npm, and the binary. The remote worker also checks the client version during deployment. See [npm version](https://docs.npmjs.com/cli/v11/commands/npm-version/) for its Git-tag and script behavior.
-
-Build and publish the matching worker image through the [image workflow](manual.md#upgrading-the-image), record its digest, and make it available to consumers. npm publication alone cannot make a private local Docker image usable by RunPod.
-
-### Step 4: build the exact archive you will publish
-
-After completing the preceding release changes:
+Use a new npm version for each release; published versions cannot be overwritten. Keep project sources and the build inputs corresponding to the binary. Use the [portable build instructions](manual.md#portable-build-baseline), then run the checks and pack:
 
 ```sh
 make test
-make test-npm
-make npm-package
+FASTGPU_NPM_BINARY="$PWD/.local/npm-build/fastgpu" make test-npm
+FASTGPU_NPM_BINARY="$PWD/.local/npm-build/fastgpu" make npm-package
 ```
 
-`make npm-package` prints the archive filename. For the scoped name and example version above it will normally be `your-scope-fastgpu-0.3.1.tgz`; use the actual output. Inspect the real archive, not just your working directory:
-
-```sh
-release_archive='./dist/your-scope-fastgpu-0.3.1.tgz'
-tar -tzf "$release_archive"
-tar -xOf "$release_archive" package/package.json
-sha256sum "$release_archive"
-```
-
-Check the native executable, executable permissions, launcher, logo/README paths, intended docs, license, and platform metadata. Exclude credentials, account state, private keys, local logs, and unrelated notes. Install this exact archive into a temporary prefix as in the previous chapter and test it on supported Linux baselines. `npm pack --dry-run` is useful for previewing contents, but a real archive is what you will distribute. See [npm pack](https://docs.npmjs.com/cli/v11/commands/npm-pack/).
-
-### Step 5: authenticate and publish deliberately
-
-Create/choose your npm account and enable the authentication required for publication. For an interactive release:
+Inspect the exact `.tgz` printed by `npm pack`, including its manifest and binary. The package hook rejects personal home paths; inspect the archive for credentials as well. Use an account with the required npm authentication and 2FA:
 
 ```sh
 npm login --registry=https://registry.npmjs.org/
 npm whoami --registry=https://registry.npmjs.org/
 ```
 
-Follow the browser/authentication prompts. Do not place tokens in the repository or in example command lines. See [npm login](https://docs.npmjs.com/cli/v11/commands/npm-login/).
-
-Preview publication of the reviewed archive, then run the actual publication command when ready:
+Publish the reviewed archive rather than rebuilding during publication:
 
 ```sh
+release_archive='./dist/fastgpu-VERSION.tgz'
 npm publish "$release_archive" --access public --dry-run
-# This next command publishes to the public registry:
 npm publish "$release_archive" --access public
-```
-
-A scoped package needs public access explicitly. Current npm documentation requires 2FA for direct publishing or an eligible granular token with bypass-2FA; the interactive path should use the prompted authentication. A dry run does not prove that the account has permission to publish. See [npm's scoped public-package workflow](https://docs.npmjs.com/creating-and-publishing-scoped-public-packages/).
-
-Publishing the reviewed `.tgz` avoids unintentionally rebuilding different bytes from a changed working tree. A published name/version pair cannot be overwritten or reused after unpublishing. If a release is wrong, prepare a new version. See [npm publish](https://docs.npmjs.com/cli/v11/commands/npm-publish/).
-
-### Step 6: verify the consumer workflow
-
-After publication, query the exact package/version and test a fresh installation:
-
-```sh
-npm view @your-scope/fastgpu@0.3.1 version dist.integrity os cpu libc engines
-npm install -g @your-scope/fastgpu@0.3.1
+npm install -g fastgpu@latest
 fastgpu --version
-fastgpu --help
 ```
 
-Users then configure their own RunPod credentials and volume; none come from the package. Test the matching image and a real model before claiming GPU inference support for that release. The release notes should identify supported platforms and distinguish local checks from cloud tests.
-
-For a preview release, use a new prerelease version and a non-default distribution tag deliberately. Do not replace a stable release's bytes to repair it. A later install/update is still a user action; publishing a new version does not replace already running clients or Pods.
-
-### Step 7: automate later with trusted publishing
-
-Once package ownership/settings are established, npm trusted publishing can authenticate a supported CI workflow through OIDC rather than a long-lived write token. Configure the exact repository, workflow filename, and any environment in the package settings. For GitHub Actions, use supported GitHub-hosted runners and grant the job `contents: read` and `id-token: write`.
-
-The documented minimums are npm 11.5.1 and Node 22.14; use a supported Node/npm combination that also meets this launcher's stricter runtime requirement, such as a compatible Node 24+ setup. Build, test, inspect, and publish the same archive in the authorized workflow. As currently documented, a new trusted-publisher configuration must complete a successful publication within two days, and GitHub/GitLab trusted publishing generates provenance automatically. These service rules can change; verify [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) when implementing the workflow.
-
-Trusted publishing controls who may upload a package. It does not validate Rust behavior, native compatibility, archive contents, or GPU inference. Those remain release checks maintained in this project.
+The final publish command uploads publicly. For current authentication requirements and trusted publisher setup, consult [npm's publishing guide](https://docs.npmjs.com/creating-and-publishing-unscoped-public-packages/) and [trusted publishing documentation](https://docs.npmjs.com/trusted-publishers/).
 
 
 # Part IV — Practice and debugging

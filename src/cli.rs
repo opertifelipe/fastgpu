@@ -280,6 +280,11 @@ pub enum Commands {
     /// includes stopped periods, and storage is billed separately. Consult RunPod
     /// billing for actual spend.
     Cost,
+    /// Show the available RunPod account credit in USD
+    ///
+    /// Query the account balance and print balance_usd as JSON. Requires RunPod
+    /// credentials, but no selected Pod. Does not create or modify resources.
+    Balance,
     /// View and manage Network Volumes
     ///
     /// List account volumes by default, or inspect, select, create, rename, enlarge,
@@ -866,6 +871,9 @@ impl App {
                     .await?;
                 }
                 Ok(())
+            }
+            Commands::Balance => {
+                print_json(&json!({"balance_usd": self.client()?.balance().await?}))
             }
             Commands::Cost => {
                 let pod = self.selected(&self.client()?).await?;

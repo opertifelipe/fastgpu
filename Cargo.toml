@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.91"
 description = "Your remote GPU environment on RunPod"
 license = "GPL-3.0-only"
-repository = "https://github.com/opertifelipe/gpu-extension"
+repository = "https://github.com/opertifelipe/fastgpu"
 
 [dependencies]
 anyhow = "1"

@@ -47,9 +47,9 @@ export PATH="$HOME/.local/bin:$PATH"
 
 The executable uses the system C library and rustls for HTTPS. It needs no Rust runtime or OpenSSL installation. The current implementation uses Unix-specific APIs; Windows support is not implemented. The supplied GPU image and npm archive target Linux x86-64.
 
-### npm archive
+### npm package
 
-The current package is named `fastgpu`, version `0.3.0`, and has `private: true`. This prevents npm registry publication; it does not prevent local archive installation.
+Install the public `fastgpu` package with `npm install -g fastgpu`; update it with `npm install -g fastgpu@latest`. The npm distribution version advances independently of the CLI/worker version in `fastgpu.cliVersion`. To build and install a local archive:
 
 ```sh
 make npm-package
@@ -58,7 +58,7 @@ command -v fastgpu
 fastgpu --version
 ```
 
-Creating the archive requires Cargo, make, a C toolchain, Node.js, and npm. Installing an existing `.tgz` needs Node/npm but no compiler. Supported Node versions are 22.15+ within 22.x, or 24+. The package supports Linux x64 with glibc, contains the executable, launcher, logo, license, and documentation, and has no npm dependencies or installation scripts.
+Creating the archive requires Cargo, make, a C toolchain, Node.js, and npm. Installing an existing `.tgz` needs Node/npm but no compiler. Supported Node versions are 22.15+ within 22.x, or 24+. The package supports Linux x64 with glibc, contains the executable, launcher, logo, license, documentation, and matching project sources/build files, and has no npm dependencies or installation scripts. Public builds use Debian Bookworm and require glibc 2.36 or newer.
 
 `npm prefix -g` identifies the installation prefix. If another installation occurs earlier on PATH, your shell may run that copy instead. The [course](how-to.md#30-npm-files-and-lifecycle) explains the launcher and packaging hooks.
 
@@ -75,7 +75,7 @@ docker rm "$package_container"
 FASTGPU_NPM_BINARY="$PWD/.local/npm-build/fastgpu" make npm-package
 ```
 
-`FASTGPU_NPM_BINARY` skips compilation in the packaging hook, but that hook still needs Cargo to inspect package metadata. It verifies the package/Cargo/binary versions, Linux x64 ELF header, and executable permissions. It does not prove compatibility with every distribution. Test the archive on the platforms you intend to support; see [validation](#validation-and-current-limits).
+`FASTGPU_NPM_BINARY` skips compilation in the packaging hook, but that hook still needs Cargo to inspect package metadata. It verifies `fastgpu.cliVersion` against Cargo and the binary, the Linux x64 ELF header, executable permissions, and the absence of personal home paths. The standard `/home/gpu` container path is allowed. It does not prove compatibility with every distribution. Test the archive on the platforms you intend to support; see [validation](#validation-and-current-limits).
 
 ## Credentials and first setup
 
@@ -560,6 +560,14 @@ The checks stop at the first failure. Installed tools are not automatically logg
 
 Print selected Pod ID, status, compute USD/hour, and creation timestamp as JSON. It does not calculate accumulated cost or charge stopped time as if compute were running. Storage is separate; use provider billing for actual charges.
 
+### fastgpu balance
+
+```sh
+fastgpu balance
+```
+
+Print the available RunPod account credit in USD as JSON (`balance_usd`). Requires API credentials but no selected Pod or running GPU. Reads `myself.clientBalance` from the RunPod GraphQL API without modifying resources. API errors or a missing balance produce an error, never a default zero balance.
+
 ### fastgpu info
 
 ```text
@@ -678,7 +686,7 @@ Pin that exact build with:
 fastgpu init --image felipeoperti/fastgpu-workspace@sha256:71d1d636a162a6c9d9ba02b39f9bdcd768f4cb59549903cc68dea70d46cfe9e7
 ```
 
-The local help-banner change followed this image's publication; it does not change the worker protocol. Version checks compare version strings, while a digest identifies an exact image build.
+The local help-banner change and `balance` command followed this image's publication; neither changes the worker protocol or requires rebuilding the image. Version checks compare version strings, while a digest identifies an exact image build.
 
 ### Components and extension points
 

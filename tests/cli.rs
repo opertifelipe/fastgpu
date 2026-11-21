@@ -42,6 +42,7 @@ fn errors_use_fastgpu_prefix_and_worker_rejects_unknown_fields() {
         vec!["unknown"],
         vec!["mkdir", "example"],
         vec!["pods"],
+        vec!["balance"],
         vec!["up", "--medium", "--large"],
         vec!["worker", "prepare", "unknown"],
         vec!["worker", "deploy"],

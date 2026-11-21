@@ -1,12 +1,18 @@
 {
   "name": "fastgpu",
   "version": "0.3.0",
-  "private": true,
+  "fastgpu": {
+    "cliVersion": "0.3.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "description": "Your remote GPU environment on RunPod",
   "license": "GPL-3.0-only",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/opertifelipe/gpu-extension.git"
+    "url": "git+https://github.com/opertifelipe/fastgpu.git"
   },
   "bin": {
     "fastgpu": "npm/fastgpu.cjs"
@@ -15,8 +21,16 @@
     "npm/fastgpu.cjs",
     "npm/bin/fastgpu",
     "logo/fastgpu-logo.svg",
-    "docs/",
-    "DESIGN.md"
+    "docs/manual.md",
+    "docs/how-to.md",
+    "DESIGN.md",
+    "Cargo.toml",
+    "Cargo.lock",
+    "Makefile",
+    "src/",
+    "scripts/build-npm.cjs",
+    "docker/",
+    "tests/"
   ],
   "os": ["linux"],
   "cpu": ["x64"],

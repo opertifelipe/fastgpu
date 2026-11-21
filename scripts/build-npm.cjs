@@ -1,7 +1,7 @@
 'use strict';
 
 const { execFileSync } = require('node:child_process');
-const { chmodSync, copyFileSync, mkdirSync, openSync, readSync, closeSync } = require('node:fs');
+const { chmodSync, copyFileSync, mkdirSync, openSync, readSync, closeSync, readFileSync } = require('node:fs');
 const { dirname, join, resolve } = require('node:path');
 const metadata = require('../package.json');
 const root = resolve(__dirname, '..');
@@ -14,8 +14,8 @@ try {
     'metadata', '--no-deps', '--format-version', '1', '--locked',
   ], { cwd: root, encoding: 'utf8' }));
   const version = cargo.packages.find(pkg => pkg.name === 'fastgpu')?.version;
-  if (version !== metadata.version) {
-    throw new Error(`package.json version ${metadata.version} differs from Cargo.toml version ${version}`);
+  if (version !== metadata.fastgpu.cliVersion) {
+    throw new Error(`package.json fastgpu.cliVersion ${metadata.fastgpu.cliVersion} differs from Cargo.toml version ${version}`);
   }
   if (!process.env.FASTGPU_NPM_BINARY) {
     execFileSync('make', ['build'], { cwd: root, stdio: 'inherit' });
@@ -35,8 +35,11 @@ try {
     throw new Error('the package requires a Linux x64 ELF binary');
   }
   const output = execFileSync(source, ['--version'], { encoding: 'utf8' }).trim();
-  if (output !== `fastgpu version ${metadata.version}`) {
-    throw new Error(`binary version mismatch: expected fastgpu version ${metadata.version}`);
+  if (output !== `fastgpu version ${version}`) {
+    throw new Error(`binary version mismatch: expected fastgpu version ${version}`);
+  }
+  if (/\/(?:home\/(?!gpu\/)|Users\/)[A-Za-z0-9._-]+\//.test(readFileSync(source).toString('latin1'))) {
+    throw new Error('binary contains a personal home path; rebuild with path remapping');
   }
   const destination = join(root, 'npm', 'bin', 'fastgpu');
   mkdirSync(dirname(destination), { recursive: true });

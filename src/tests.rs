@@ -284,6 +284,53 @@ fn gpu_size_boundaries_and_medium_order() {
     assert!(size_offers(vec![], "invalid").is_err());
 }
 #[tokio::test]
+async fn account_balance_uses_graphql_and_accepts_zero() {
+    for balance in [12.34, 0.0, -0.25] {
+        let server = server(move |r| {
+            assert_eq!(r.method, "POST");
+            assert_eq!(r.path, "/graphql");
+            assert!(r.headers.contains("Bearer test-secret"));
+            assert_eq!(
+                r.body,
+                json!({"query":"query { myself { clientBalance } }"})
+            );
+            ok(json!({"data":{"myself":{"clientBalance":balance}}}))
+        })
+        .await;
+        let mut api = api(&server);
+        api.base.push_str("/v2");
+        assert_eq!(api.balance().await.unwrap(), balance);
+
+        let dir = tempfile::tempdir().unwrap();
+        let output = fixture_cli(dir.path(), &server, &["balance"]).await;
+        assert!(output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains(&format!("\"balance_usd\": {balance}"))
+        );
+        assert!(!dir.path().join("profile").exists());
+    }
+}
+#[tokio::test]
+async fn account_balance_rejects_errors_and_missing_values() {
+    for (status, body) in [
+        (200, json!({"data":{"myself":null}})),
+        (200, json!({"data":{"myself":{}}})),
+        (200, json!({"data":{"myself":{"clientBalance":null}}})),
+        (200, json!({"data":{"myself":{"clientBalance":"invalid"}}})),
+        (
+            200,
+            json!({"data":{"myself":{"clientBalance":12.34}},"errors":[{"message":"test-secret private account detail"}]}),
+        ),
+        (401, json!({"detail":"test-secret unauthorized"})),
+    ] {
+        let server = server(move |_| response(status, body.clone())).await;
+        let error = api(&server).balance().await.unwrap_err().to_string();
+        assert!(!error.contains("test-secret"));
+        assert!(!error.contains("private account detail"));
+    }
+}
+#[tokio::test]
 async fn pagination_and_no_retry_on_create() {
     let posts = Arc::new(Mutex::new(0));
     let count = posts.clone();

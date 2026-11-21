@@ -4,7 +4,7 @@ FROM rust:1.91.1-bookworm AS cli
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
-RUN cargo build --release --locked && cp target/release/fastgpu /fastgpu
+RUN RUSTFLAGS="--remap-path-prefix=/usr/local/cargo=/cargo --remap-path-prefix=/src=/fastgpu" cargo build --release --locked && cp target/release/fastgpu /fastgpu
 
 FROM ghcr.io/astral-sh/uv:0.13.6 AS uv
 FROM nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu24.04
@@ -32,7 +32,7 @@ ENV VLLM_USE_FLASHINFER_SAMPLER=0 \
     OLLAMA_HOST=127.0.0.1:8080 \
     OLLAMA_MODELS=/workspace/.gpu/ollama/models
 LABEL org.opencontainers.image.title="fastgpu-workspace" \
-      org.opencontainers.image.source="https://github.com/opertifelipe/gpu-extension" \
+      org.opencontainers.image.source="https://github.com/opertifelipe/fastgpu" \
       org.opencontainers.image.version="0.3.0"
 EXPOSE 22
 ENTRYPOINT ["/usr/local/bin/fastgpu-entrypoint"]

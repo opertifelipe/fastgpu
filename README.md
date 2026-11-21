@@ -15,27 +15,26 @@ Run your own training scripts on the Pod, keep outputs on a Network Volume, and 
 
 ## Install
 
-From a source checkout:
+Install the public npm package:
 
 ```sh
-make install
-export PATH="$HOME/.local/bin:$PATH"
+npm install -g fastgpu
 fastgpu --version
 fastgpu --help
 ```
 
-The executable goes to `~/.local/bin/fastgpu`. Add the PATH line to your shell configuration. The native executable needs no Rust or Node runtime after compilation.
+Update to the latest npm release with `npm install -g fastgpu@latest`. The package includes a precompiled Linux x64 executable, so installation needs Node.js but no Rust compiler. Published builds use Debian Bookworm (glibc 2.36); macOS, Windows, ARM64, and Alpine/musl are not supported.
 
-Alternatively, create and install a local npm archive:
+To build from a [source checkout](https://github.com/opertifelipe/fastgpu):
 
 ```sh
-make npm-package
-npm install -g ./dist/fastgpu-0.3.0.tgz
+make install
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Installing an existing archive needs Node/npm, but no Cargo or compilation. The repository currently sets `private: true`: this workflow does **not** imply that the package is published on the npm registry. See [build compatibility and installation](docs/manual.md#installation) and the [public release tutorial](docs/how-to.md#31-publishing-a-public-release).
+The native executable goes to `~/.local/bin/fastgpu` and needs no Node runtime. You can also build a local npm archive with `make npm-package` and install the resulting `.tgz` from `dist/`.
 
-If you have both installations, `command -v fastgpu` shows which one your shell runs. Running `fastgpu` without arguments prints the logo and help; it does not start compute.
+If you have both installations, `command -v fastgpu` shows which one your shell runs. Running `fastgpu` without arguments prints the logo and help; it does not start compute. See [installation details](docs/manual.md#installation).
 
 ## First environment
 
@@ -126,12 +125,15 @@ fastgpu status
 fastgpu info --live
 fastgpu connect
 fastgpu cost
+fastgpu balance
 fastgpu logs
 fastgpu undeploy
 fastgpu down
 ```
 
 `status` reports the selected Pod; `info --live` adds hardware and system probes. `connect` prints connection commands without executing them. `cost` reports an hourly compute rate and creation time, not accumulated charges.
+
+`balance` shows the available RunPod account credit in USD as JSON (`balance_usd`). It requires API credentials and works without a selected Pod.
 
 `undeploy` stops inference and closes its tunnel while leaving compute running. `stop` requests a stopped Pod that `up` can attempt to resume. **`down` deletes the managed Pod and its container disk, retaining the Network Volume.** Storage remains billable. Closing SSH, VS Code, or a tunnel does not terminate compute.
 
@@ -156,6 +158,14 @@ make test-npm
 ```
 
 `make test` runs formatting checks, Rust tests, and Clippy. `make test-npm` validates the launcher and offline archive installation. Tests use local fixtures; live GPU validation is described separately in the manual. Training orchestration, model conversion, continuous synchronization, S3 transfers, and automatic shutdown are outside the current CLI.
+
+## npm releases
+
+Every push to `main` runs [Publish npm](https://github.com/opertifelipe/fastgpu/blob/main/.github/workflows/publish-npm.yml): Rust checks, a Debian Bookworm build, npm installation tests, and publication with provenance through npm trusted publishing. Runs are queued; each new source commit receives a new npm version. Re-running the latest published commit skips publication.
+
+The npm distribution version is separate from the CLI/worker version recorded in `package.json` under `fastgpu.cliVersion`. Packaging updates keep the existing worker compatible. Changes requiring a new worker must explicitly update Cargo, `fastgpu.cliVersion`, and the Docker image together. The package includes the matching project sources, lockfile, build scripts, and license.
+
+The npm trusted publisher must authorize GitHub repository `opertifelipe/fastgpu`, workflow `publish-npm.yml`, with direct publishing enabled and no environment name. No npm token is stored in GitHub. See the [release workflow guide](docs/how-to.md#31-publishing-a-public-release).
 
 ## Uninstall
 

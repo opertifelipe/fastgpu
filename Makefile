@@ -3,7 +3,7 @@ IMAGE ?= felipeoperti/fastgpu-workspace:0.3.0
 
 .PHONY: build test image install npm-package test-npm
 build:
-	$(CARGO) build --release --locked --target-dir target
+	RUSTFLAGS="$(RUSTFLAGS) --remap-path-prefix=$(HOME)=/build --remap-path-prefix=$(CURDIR)=/fastgpu" $(CARGO) build --release --locked --target-dir target
 	mkdir -p bin
 	cp target/release/fastgpu bin/fastgpu
 test:
