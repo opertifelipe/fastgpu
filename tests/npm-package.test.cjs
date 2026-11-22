@@ -45,7 +45,10 @@ test('tarball installs offline without Cargo or installation scripts', { timeout
     join(temporary, archive.filename),
   ], { env });
   const binary = join(prefix, 'bin', 'fastgpu');
-  assert.equal(execFileSync(binary, ['--version'], { env, encoding: 'utf8' }), `fastgpu version ${metadata.fastgpu.cliVersion}\n`);
+  for (const flag of ['--version', '-V']) {
+    assert.equal(execFileSync(binary, [flag], { env, encoding: 'utf8' }), `fastgpu version ${metadata.version}\n`);
+  }
+  assert.equal(execFileSync(join(prefix, 'lib/node_modules/fastgpu/npm/bin/fastgpu'), ['--version'], { env, encoding: 'utf8' }), `fastgpu version ${metadata.fastgpu.cliVersion}\n`);
   assert.match(execFileSync(binary, ['--help'], { env, encoding: 'utf8' }), /Your remote GPU environment/);
   const config = JSON.parse(execFileSync(binary, ['config'], { env, encoding: 'utf8' }));
   assert.equal(config.local_port, 8080);

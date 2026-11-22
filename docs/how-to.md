@@ -835,7 +835,7 @@ Each release runs Rust formatting, tests, and Clippy; builds the CLI using the D
 
 ### CLI and image compatibility
 
-The npm distribution version is independent of `fastgpu.cliVersion`. The packaging hook compares the latter with Cargo and the actual executable. Packaging-only releases do not change `fastgpu --version` and remain compatible with the existing worker image.
+The npm distribution version is independent of `fastgpu.cliVersion`. The npm launcher reports the installed package version for a standalone `--version` or `-V` argument; all other arguments are passed to the native executable. The packaging hook compares `fastgpu.cliVersion` with Cargo and the native executable. The native executable retains its CLI/worker version so packaging-only releases remain compatible with the existing worker image.
 
 When worker behavior or its protocol requires a new CLI version, update Cargo.toml, the root Cargo.lock entry, `fastgpu.cliVersion`, the default Docker image/tag/label, version fixtures, and documentation together. Build, validate, and publish the corresponding GPU image before distributing a client that requires it. The npm workflow builds only the CLI stage; it does not publish or replace GPU images or running Pods.
 

@@ -11,6 +11,7 @@ const { test } = require('node:test');
 function fixture(t, source) {
   const root = mkdtempSync(join(tmpdir(), 'fastgpu-npm-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '9.8.7' }));
   mkdirSync(join(root, 'npm', 'bin'), { recursive: true });
   const launcher = join(root, 'npm', 'fastgpu.cjs');
   copyFileSync(resolve(__dirname, '../npm/fastgpu.cjs'), launcher);
@@ -21,12 +22,22 @@ function fixture(t, source) {
   return { root, launcher };
 }
 
+test('launcher reports the npm package version without invoking the binary', t => {
+  const { launcher } = fixture(t, 'process.exit(71);');
+  for (const flag of ['--version', '-V']) {
+    const result = spawnSync(process.execPath, [launcher, flag], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'fastgpu version 9.8.7\n');
+    assert.equal(result.stderr, '');
+  }
+});
+
 test('launcher preserves arguments, cwd, environment, and process identity', t => {
   const { root, launcher } = fixture(t, `console.log(JSON.stringify({
     args: process.argv.slice(2), cwd: process.cwd(),
     marker: process.env.FASTGPU_TEST_MARKER, pid: process.pid
   }));`);
-  const args = ['shell', '--cwd', 'home:project with spaces', "quote'back", '$(printf unexpected)', ''];
+  const args = ['shell', '--cwd', 'home:project with spaces', "quote'back", '$(printf unexpected)', '', '--version'];
   const result = spawnSync(process.execPath, [launcher, ...args], {
     cwd: root, encoding: 'utf8', env: { ...process.env, FASTGPU_TEST_MARKER: 'fixture' },
   });

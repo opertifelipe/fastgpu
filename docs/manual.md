@@ -204,7 +204,7 @@ fastgpu model list --help
 fastgpu --version
 ```
 
-No arguments shows the root help and ASCII logo, just like requesting root help. It does not load the profile or contact RunPod. `--help` shows detailed command descriptions; `-h` is the compact form. `--version` prints `fastgpu version 0.3.0`. Help/version work without credentials, including when the profile JSON is malformed.
+No arguments shows the root help and ASCII logo, just like requesting root help. It does not load the profile or contact RunPod. `--help` shows detailed command descriptions; `-h` is the compact form. For npm installations, `--version` (or `-V`) prints the installed npm package version. The standalone native executable reports its CLI/worker version (`0.3.0`). Help/version work without credentials, including when the profile JSON is malformed.
 
 ### fastgpu init
 

@@ -163,7 +163,7 @@ make test-npm
 
 Every push to `main` runs [Publish npm](https://github.com/opertifelipe/fastgpu/blob/main/.github/workflows/publish-npm.yml): Rust checks, a Debian Bookworm build, npm installation tests, and publication with provenance through npm trusted publishing. Runs are queued; each new source commit receives a new npm version. Re-running the latest published commit skips publication.
 
-The npm distribution version is separate from the CLI/worker version recorded in `package.json` under `fastgpu.cliVersion`. Packaging updates keep the existing worker compatible. Changes requiring a new worker must explicitly update Cargo, `fastgpu.cliVersion`, and the Docker image together. The package includes the matching project sources, lockfile, build scripts, and license.
+When installed through npm, `fastgpu --version` (or `-V`) reports the installed npm package version. The internal CLI/worker version is recorded in `package.json` under `fastgpu.cliVersion`. Packaging updates keep the existing worker compatible. Changes requiring a new worker must explicitly update Cargo, `fastgpu.cliVersion`, and the Docker image together. The package includes the matching project sources, lockfile, build scripts, and license.
 
 The npm trusted publisher must authorize GitHub repository `opertifelipe/fastgpu`, workflow `publish-npm.yml`, with direct publishing enabled and no environment name. No npm token is stored in GitHub. See the [release workflow guide](docs/how-to.md#31-publishing-a-public-release).
 
