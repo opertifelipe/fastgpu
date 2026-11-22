@@ -831,7 +831,7 @@ In the npm package settings, authorize the following trusted publisher:
 
 The workflow queues releases, reads the latest npm version, and selects the greater of the source manifest version and the next published patch version. Registry failures stop the release. If the latest publication already records the same source commit, a retry skips publication. The selected version is written only in the workflow checkout, without a generated commit or push loop.
 
-Each release runs Rust formatting, tests, and Clippy; builds the CLI using the Dockerfile's Debian Bookworm stage with path remapping; runs the npm installation/launcher tests; and publishes the checked archive with provenance. `fastgpu.commit` in the published metadata identifies the source commit. The archive also carries the matching project sources, Cargo lockfile, build scripts, and GPL license.
+Each release runs Rust formatting, tests, and Clippy; builds the CLI using the Dockerfile's Debian Bookworm stage with path remapping; runs the npm installation/launcher tests; and publishes the checked archive with provenance. It keeps the release queue occupied until npm exposes the new version as `latest`, avoiding duplicate version selection while npm processes an upload. `fastgpu.commit` in the published metadata identifies the source commit. The archive also carries the matching project sources, Cargo lockfile, build scripts, and GPL license.
 
 ### CLI and image compatibility
 
