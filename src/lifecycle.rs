@@ -12,8 +12,13 @@ use std::{
 };
 
 pub fn choose(labels: &[String]) -> Result<usize> {
-    if !io::stdin().is_terminal() {
-        bail!("ambiguous selection without a terminal: specify an ID or path");
+    if crate::output::enabled() || !io::stdin().is_terminal() {
+        return Err(crate::output::failure(
+            "INVALID_ARGUMENT",
+            2,
+            "ambiguous selection without a terminal: specify an ID or path",
+        )
+        .into());
     }
     for (i, label) in labels.iter().enumerate() {
         eprintln!("{}) {label}", i + 1);
@@ -72,12 +77,12 @@ impl App {
             size,
         )?;
         if offers.is_empty() {
-            bail!(
+            return Err(crate::output::failure("CAPACITY_UNAVAILABLE", 8, format!(
                 "no compatible {size} On-Demand NVIDIA GPU available in {} within the size's price range and configured price cap (VRAM >= {} GB, CUDA >= {})",
                 volume.data_center,
                 self.config.min_vram_gb,
                 self.config.min_cuda
-            );
+            )).into());
         }
         Ok(offers)
     }
@@ -175,11 +180,11 @@ impl App {
                 .filter(|p| p.name == self.state.pending_name && p.status != "TERMINATED")
                 .collect();
             if found.len() != 1 {
-                bail!(
+                return Err(anyhow::anyhow!(
                     "previous creation has an uncertain outcome ({}): found {} Pods. Check fastgpu pods; use fastgpu use ID or fastgpu recover --clear only after verification",
                     self.state.pending_name,
                     found.len()
-                );
+                ).context(crate::output::failure("CONFLICT", 6, "previous creation requires recovery")));
             }
             self.state.pod_id.clone_from(&found[0].id);
             self.state.managed = true;
@@ -343,10 +348,15 @@ impl App {
             .context("Pod terminated; volume verification failed")?;
         self.state = State::default();
         self.save_state()?;
-        println!(
+        crate::output::outputln!(
             "Pod terminated. Volume {} ({}), {} GB, is still present.",
-            volume.name, volume.id, volume.size
+            volume.name,
+            volume.id,
+            volume.size
         );
+        if crate::output::enabled() {
+            print_json(&json!({"terminated_pod_id":pod.id,"volume":volume}))?;
+        }
         Ok(())
     }
 }

@@ -174,6 +174,72 @@ async fn dispatch(app: &mut App, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn json_init_separates_messages_and_data_and_refuses_ambiguous_selection() {
+    let server = server(|_| {
+        ok(json!({"networkVolumes":[
+            {"id":"v","name":"first"},{"id":"other","name":"second"}
+        ]}))
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), &server);
+    fixture_keys(&app);
+    crate::output::OUTPUT
+        .scope(
+            std::cell::RefCell::new(crate::output::Output::default()),
+            async {
+                let result = dispatch(&mut app, &["init"]).await;
+                let value = crate::output::envelope(&result);
+                assert_eq!(value["error"]["code"], "INVALID_ARGUMENT");
+                assert!(!dir.path().join("config.json").exists());
+                let result = dispatch(&mut app, &["init", "--volume", "v"]).await;
+                let value = crate::output::envelope(&result);
+                assert_eq!(value["ok"], true);
+                assert_eq!(value["data"]["volume"], "v");
+                assert!(
+                    value["output"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Configuration saved")
+                );
+            },
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn json_startup_plan_is_structured_and_api_errors_keep_their_category() {
+    let server = server(|r| match r.path.as_str() {
+        "/pods" => ok(json!({"pods":[]})),
+        "/network-volumes" => ok(volume_list()),
+        _ if r.path.starts_with("/catalog/gpus") => ok(catalog()),
+        _ => response(403, json!({"detail":"permission denied"})),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), &server);
+    crate::output::OUTPUT
+        .scope(
+            std::cell::RefCell::new(crate::output::Output::default()),
+            async {
+                let result = dispatch(&mut app, &["up", "--dry-run", "--volume", "v"]).await;
+                let value = crate::output::envelope(&result);
+                assert_eq!(value["ok"], true, "{value}");
+                assert_eq!(value["data"]["volume"]["id"], "v");
+                assert_eq!(value["data"]["size"], "small");
+                assert!(value["data"]["offers"].is_array());
+                assert!(!dir.path().join("state.json").exists());
+                app.state.pod_id = "forbidden".into();
+                let result = dispatch(&mut app, &["status"]).await;
+                let value = crate::output::envelope(&result);
+                assert_eq!(value["error"]["code"], "AUTHENTICATION");
+                assert_eq!(value["error"]["exit_code"], 4);
+            },
+        )
+        .await;
+}
+
 #[test]
 fn cli_definitions_and_help() {
     let mut root = Cli::command();

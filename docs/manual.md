@@ -1,6 +1,6 @@
 # fastgpu CLI reference
 
-This manual describes the **0.3.0 Rust CLI** and the commands implemented in [src/cli.rs](../src/cli.rs). Commands run on your local computer unless marked as container internals. Names such as `POD_ID`, `ID_OR_NAME`, and `DATA_CENTER_ID` are placeholders to replace.
+This manual describes the client features distributed in **npm 0.4.0**, compatible with the **0.3.0 worker**, and the commands implemented in [src/cli.rs](../src/cli.rs). Commands run on your local computer unless marked as container internals. Names such as `POD_ID`, `ID_OR_NAME`, and `DATA_CENTER_ID` are placeholders to replace.
 
 For a short introduction, use the [README](../README.md). For Rust lessons, implementation details, SSH internals, and public npm distribution, use [the development course](how-to.md).
 
@@ -10,6 +10,7 @@ For a short introduction, use the [README](../README.md). For Rust lessons, impl
 - [Credentials and first setup](#credentials-and-first-setup)
 - [Configuration and state](#configuration-and-state)
 - [Command overview](#command-overview)
+- [Automation and AI agents](#automation-and-ai-agents)
 - [Help and configuration commands](#help-and-configuration-commands)
 - [Pod lifecycle](#pod-lifecycle)
 - [Connections and remote files](#connections-and-remote-files)
@@ -53,7 +54,7 @@ Install the public `fastgpu` package with `npm install -g fastgpu`; update it wi
 
 ```sh
 make npm-package
-npm install -g ./dist/fastgpu-0.3.0.tgz
+npm install -g ./dist/fastgpu-0.4.0.tgz
 command -v fastgpu
 fastgpu --version
 ```
@@ -190,6 +191,57 @@ The image initializes `.cache` under the home directory. Create directories for 
 | `volumes` | List, show, select, create, rename, resize, or delete Network Volumes |
 
 Every command accepts `-h`/`--help`. The singular `volume` aliases `volumes`. Internal `worker` commands are documented [below](#internal-worker-commands) and hidden from the main help. There is no `mkdir` subcommand; use `shell mkdir -p`.
+
+## Automation and AI agents
+
+The global flags `--json`, `--timeout SECONDS`, and `--progress` work before a command or among its options. Put `--json` first so even an unknown command or an early argument error can be reported as JSON. Arguments after the program in `shell` belong to the remote program; for example, `shell python evaluate.py --json` does not enable the CLI's JSON mode.
+
+`--json` emits exactly one JSON object on stdout when the operation completes or fails:
+
+```json
+{"schema_version":1,"ok":true,"data":{"balance_usd":12.34},"output":"","output_truncated":false}
+```
+
+```json
+{"schema_version":1,"ok":false,"data":null,"output":"","output_truncated":false,"error":{"code":"AUTHENTICATION","message":"RunPod credentials unavailable: set RUNPOD_API_KEY or configure runpodctl","exit_code":4}}
+```
+
+`data` contains structured command results, or `null` when there is no structured result. `output` contains human-readable messages and remote stdout, decoded as UTF-8 with replacement for invalid bytes. It is bounded to the first 1 MiB, with `output_truncated: true` when excess bytes are discarded. Child output is drained even after that limit. Partial output and any collected data remain in a failure result. A successful command with no output still returns the envelope.
+
+`config`, `pods`, `status`, `info`, `cost`, `balance`, connection details, volume queries, and startup plans put their JSON results in `data`. Successful `up` also reports the Pod and local state; `deploy` reports the Pod ID, engine, model, and base URL; `down` reports the terminated Pod ID and retained volume. JSON `status` always has `data.pod` and `data.local`, with a null Pod when none is selected. `shell`, transfers, model listing, and other text-producing operations use `output`. Help and version text also appear in `output`.
+
+JSON mode refuses interactive shells, `--tty`, and the internal `worker serve` command, which replaces its process with the inference engine. Specify resource IDs explicitly; an ambiguous selection fails instead of prompting, including from a terminal. Normal interactive workflows remain available without `--json`.
+
+Diagnostics remain on stderr. JSON mode adds a heartbeat every 15 seconds, such as `{"event":"running","elapsed_seconds":15}`. These lines are mixed with ordinary diagnostic text; stdout is the authoritative result. `--progress` enables equivalent elapsed-time messages without JSON. Heartbeats indicate that the local operation is still waiting, not that GPU work is advancing.
+
+`--timeout SECONDS` accepts 1 through 604800 seconds and bounds the whole operation, including subprocesses and API waits. Omitting it retains the existing internal startup, deployment, and request deadlines. JSON output is buffered until completion; use a timeout with `logs --follow` or `logs --pod` to collect a bounded sample, or omit `--json` for a live stream.
+
+| Error code | Exit status | Meaning |
+| --- | --- | --- |
+| `OPERATION_FAILED` | 1 | Other operation failures; inspect the message and current state |
+| `INVALID_ARGUMENT` | 2 | CLI parsing, ambiguous noninteractive selection, or interactive JSON shell request |
+| `CONFIGURATION` | 3 | Local profile could not be loaded |
+| `AUTHENTICATION` | 4 | Missing/invalid local credentials or RunPod HTTP 401/403 |
+| `API_ERROR` | 5 | Other RunPod HTTP or request failures |
+| `CONFLICT` | 6 | Profile/worker lock, uncertain creation requiring recovery, or HTTP 409 |
+| `NOT_FOUND` | 7 | No selected Pod or HTTP 404 |
+| `CAPACITY_UNAVAILABLE` | 8 | No compatible available GPU offer |
+| `COMMAND_FAILED` | Child status | Local subprocess or remote command failed |
+| `TIMEOUT` | 124 | Whole-operation or internal deadline expired |
+| `INTERRUPTED` | 130 | SIGINT received |
+| `TERMINATED` | 143 | SIGTERM received |
+
+Child exit statuses can overlap the CLI's categories; use `error.code` to distinguish them. JSON is opt-in. Existing default JSON outputs remain unwrapped without `--json`; `connect --json` changes to the common envelope, with its old fields under `data`.
+
+A timeout or signal cancels local waiting and terminates the active local child process. It does not roll back accepted cloud requests, delete compute, or guarantee termination of a remote job. Local recovery state is retained. For an agent workflow:
+
+1. Inspect `config`, `volumes list`, and `up --dry-run` with `--json` and explicit IDs and a compute price cap.
+2. Start or deploy only within the user's authorized scope, with a suitable operation timeout.
+3. After failure or interruption, inspect `status`, `pods`, and `recover` before retrying; reconcile an uncertain creation with `use ID` or verified `recover --clear`.
+4. Use `shell` with a command and explicit persistent paths; retrieve outputs with `pull`.
+5. Release compute with `down` when authorized. `undeploy` leaves compute running, and persistent storage remains billable.
+
+These features do not change the worker protocol or require replacing the 0.3.0 image. The npm distribution version advances independently of the embedded CLI/worker compatibility version.
 
 ## Help and configuration commands
 
@@ -771,7 +823,7 @@ The deployment manifest contains `model`, `engine`, `target`, `context`, `sha256
 | Busy profile lock | Let the other operation finish or inspect it; deleting a lock filename does not safely terminate an active operation |
 | Old Linux cannot run npm binary | Verify Node, CPU architecture, execute permissions, and glibc compatibility; build against an appropriate baseline |
 
-Errors use the `fastgpu:` prefix. Successful commands exit 0. Child command failures preserve a positive exit code when available; other errors and interrupted operations generally exit 1. SIGINT/SIGTERM cancel the current local operation, but cannot undo a cloud request already accepted. SSH may also leave a remote job running; inspect actual resources after interruption.
+Normal-mode errors use the `fastgpu:` prefix. Successful commands exit 0. Errors use the categories and exit codes in the [automation contract](#automation-and-ai-agents); child failures preserve their exit status. SIGINT/SIGTERM cancel the current local operation, but cannot undo a cloud request already accepted. SSH may also leave a remote job running; inspect actual resources after interruption.
 
 ## Validation and current limits
 

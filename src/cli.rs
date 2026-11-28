@@ -30,6 +30,20 @@ const HELP_BANNER: &str = r#"  __           _
 #[derive(Parser)]
 #[command(name = "fastgpu", before_help = HELP_BANNER, about = "Your remote GPU environment on RunPod", version = concat!("version ", env!("CARGO_PKG_VERSION")))]
 pub struct Cli {
+    #[arg(
+        long,
+        global = true,
+        help = "Return one JSON result envelope; never prompt"
+    )]
+    pub json: bool,
+    #[arg(long, global = true, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..=604800), help = "Limit the whole operation's wait; cloud resources may remain running")]
+    pub timeout: Option<u64>,
+    #[arg(
+        long,
+        global = true,
+        help = "Report elapsed time every 15 seconds on stderr (automatic with --json)"
+    )]
+    pub progress: bool,
     #[command(subcommand)]
     pub command: Option<Commands>,
 }
@@ -315,8 +329,6 @@ pub enum Commands {
     /// selects the service port on the Pod; --local-port selects its local endpoint.
     /// Use --json for structured output.
     Connect {
-        #[arg(long, help = "Print connection details as JSON")]
-        json: bool,
         #[arg(long, help = "Local forwarding port (default: profile local_port)")]
         local_port: Option<i64>,
         #[arg(
@@ -584,17 +596,21 @@ pub async fn execute() -> Result<()> {
                 clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
             ) =>
         {
-            error.print()?;
+            crate::output::line(format_args!("{}", error.to_string().trim_end_matches('\n')));
             return Ok(());
         }
         Err(error) => return Err(error.into()),
     };
     let Some(command) = cli.command else {
-        Cli::command().print_help()?;
-        println!();
+        crate::output::line(format_args!("{}", Cli::command().render_help()));
         return Ok(());
     };
-    App::new()?.dispatch(command).await
+    crate::output::supervise(
+        async { App::new()?.dispatch(command).await },
+        cli.timeout,
+        cli.progress,
+    )
+    .await
 }
 impl App {
     pub async fn dispatch(&mut self, command: Commands) -> Result<()> {
@@ -631,7 +647,7 @@ impl App {
                 self.config.volume = self.select_volume(&self.client()?, &volume).await?.id;
                 self.ensure_key().await?;
                 self.save_config()?;
-                println!(
+                crate::output::outputln!(
                     "Configuration saved: {}",
                     self.dir.join("config.json").display()
                 );
@@ -652,13 +668,20 @@ impl App {
                 if let Some(v) = options.disk {
                     self.config.container_disk_gb = v;
                 }
-                self.up(&options.volume, size, options.dry_run, options.skip_model)
+                let pod = self
+                    .up(&options.volume, size, options.dry_run, options.skip_model)
                     .await?;
+                if crate::output::enabled() && !options.dry_run {
+                    return print_json(&json!({"pod":pod,"local":self.state}));
+                }
                 Ok(())
             }
             Commands::Pods => print_json(&self.client()?.pods().await?),
             Commands::Status => {
                 if self.state.pod_id.is_empty() {
+                    if crate::output::enabled() {
+                        return print_json(&json!({"pod":null,"local":self.state}));
+                    }
                     return print_json(&self.state);
                 }
                 print_json(&json!({"pod":self.selected(&self.client()?).await?,"local":self.state}))
@@ -710,6 +733,14 @@ impl App {
                 mut tty,
                 mut command,
             } => {
+                if crate::output::enabled() && (tty || command.is_empty()) {
+                    return Err(crate::output::failure(
+                        "INVALID_ARGUMENT",
+                        2,
+                        "JSON mode requires a shell command without --tty",
+                    )
+                    .into());
+                }
                 let pod = self.selected(&self.client()?).await?;
                 let remote = remote_path(&cwd)?;
                 if command.is_empty() {
@@ -765,8 +796,10 @@ impl App {
             Commands::Model { command } => {
                 let Some(command) = command else {
                     let mut root = Cli::command();
-                    root.find_subcommand_mut("model").unwrap().print_help()?;
-                    println!();
+                    crate::output::line(format_args!(
+                        "{}",
+                        root.find_subcommand_mut("model").unwrap().render_help()
+                    ));
                     return Ok(());
                 };
                 let args = match command {
@@ -826,7 +859,7 @@ impl App {
                 let api = self.client()?;
                 let selected = self.selected(&api).await?;
                 if pod {
-                    return api.logs(&selected.id, &mut std::io::stdout()).await;
+                    return api.logs(&selected.id, &mut crate::output::Writer).await;
                 }
                 let mut args = vec!["tail", "-n", "100"];
                 if follow {
@@ -839,7 +872,7 @@ impl App {
             }
             Commands::Doctor { remote } => {
                 for name in ["ssh", "rsync"] {
-                    println!(
+                    crate::output::outputln!(
                         "{} {}",
                         name,
                         find_program(name)
@@ -848,12 +881,14 @@ impl App {
                     );
                 }
                 if let Some(path) = find_program("code") {
-                    println!("code {}", path.display());
+                    crate::output::outputln!("code {}", path.display());
                 } else {
-                    println!("VS Code not found (optional; required by fastgpu code)");
+                    crate::output::outputln!(
+                        "VS Code not found (optional; required by fastgpu code)"
+                    );
                 }
                 let api = self.client()?;
-                println!(
+                crate::output::outputln!(
                     "RunPod API OK; {} Network Volumes",
                     api.volumes().await?.len()
                 );
@@ -886,7 +921,6 @@ impl App {
             }
             Commands::Info { live } => print_json(&self.info(live).await?),
             Commands::Connect {
-                json,
                 local_port,
                 remote_port,
             } => {
@@ -895,7 +929,7 @@ impl App {
                     local_port.unwrap_or(self.config.local_port),
                     remote_port,
                 )?;
-                if json {
+                if crate::output::enabled() {
                     return print_json(&commands);
                 }
                 for key in [
@@ -908,7 +942,7 @@ impl App {
                     "local_api",
                 ] {
                     if let Some(value) = commands.get(key) {
-                        println!("{key}: {value}");
+                        crate::output::outputln!("{key}: {value}");
                     }
                 }
                 Ok(())
@@ -916,10 +950,16 @@ impl App {
             Commands::Worker { command } => match command {
                 WorkerCommand::Prepare { model } => prepare_model(&model).await,
                 WorkerCommand::ListModels { directory } => list_models(
-                    &mut std::io::stdout(),
+                    &mut crate::output::Writer,
                     Path::new(WORKSPACE),
                     Path::new(&directory),
                 ),
+                WorkerCommand::Serve if crate::output::enabled() => Err(crate::output::failure(
+                    "INVALID_ARGUMENT",
+                    2,
+                    "worker serve replaces the process and cannot use JSON mode",
+                )
+                .into()),
                 WorkerCommand::Serve => worker_serve(),
                 WorkerCommand::Check => worker_check().await,
                 WorkerCommand::Ready => worker_ready().await,
@@ -1000,10 +1040,16 @@ impl App {
         .context("model not ready: check fastgpu logs; the Pod remains running")?;
         self.tunnel(&pod, self.config.local_port).await?;
         ready_model(&format!("http://127.0.0.1:{}", self.config.local_port), &d).await?;
-        println!(
+        crate::output::outputln!(
             "Engine: {}\nModel: {}\nBase URL: http://127.0.0.1:{}/v1",
-            d.engine, d.model, self.config.local_port
+            d.engine,
+            d.model,
+            self.config.local_port
         );
+        if crate::output::enabled() {
+            print_json(&json!({"pod_id":pod.id,"engine":d.engine,"model":d.model,
+                "base_url":format!("http://127.0.0.1:{}/v1", self.config.local_port)}))?;
+        }
         Ok(())
     }
     async fn volumes(&mut self, command: VolumeCommand) -> Result<()> {

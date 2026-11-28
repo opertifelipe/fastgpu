@@ -353,7 +353,7 @@ pub async fn worker_deploy(mut wanted: Deployment) -> Result<()> {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     if previous == wanted && ready_model("http://127.0.0.1:8080", &wanted).await.is_ok() {
-        println!("Model already ready");
+        crate::output::outputln!("Model already ready");
         return Ok(());
     }
     let _ = process::run(

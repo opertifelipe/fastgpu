@@ -3,7 +3,10 @@ use std::{
     fmt,
     process::{ExitStatus, Stdio},
 };
-use tokio::{io::AsyncWriteExt, process::Command};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
 
 #[derive(Debug)]
 pub struct CommandFailure {
@@ -42,7 +45,8 @@ pub async fn run(
     } else {
         Stdio::null()
     });
-    command.stdout(if capture {
+    let collect = crate::output::enabled() && !capture;
+    command.stdout(if capture || collect {
         Stdio::piped()
     } else {
         Stdio::inherit()
@@ -51,19 +55,45 @@ pub async fn run(
         .spawn()
         .with_context(|| format!("could not run {program}"))?;
     let stdin = child.stdin.take();
+    let mut stdout = if collect { child.stdout.take() } else { None };
     let write = async {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
             stdin.write_all(input).await?;
         }
         Ok::<_, std::io::Error>(())
     };
-    let (output, ()) = tokio::try_join!(child.wait_with_output(), write)?;
+    let read = async {
+        if let Some(stdout) = &mut stdout {
+            let mut buffer = [0; 8192];
+            loop {
+                let count = stdout.read(&mut buffer).await?;
+                if count == 0 {
+                    break;
+                }
+                crate::output::append(&buffer[..count]);
+            }
+        }
+        Ok::<_, std::io::Error>(())
+    };
+    let (output, (), ()) = tokio::try_join!(child.wait_with_output(), write, read)?;
     check(output.status, program)?;
     Ok(String::from_utf8_lossy(&output.stdout).into())
 }
 pub async fn command(name: &str, args: &[&str]) -> Result<()> {
     run(Command::new(name).args(args), None, false, false).await?;
     Ok(())
+}
+// A detached SSH master must not retain the JSON collector's stdout pipe.
+pub async fn background(command: &mut Command) -> Result<()> {
+    let program = command.as_std().get_program().to_string_lossy().to_string();
+    let status = command
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .await
+        .with_context(|| format!("could not run {program}"))?;
+    check(status, program)
 }
 pub fn find_program(name: &str) -> Option<std::path::PathBuf> {
     use std::os::unix::fs::PermissionsExt;

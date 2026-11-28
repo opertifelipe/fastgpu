@@ -95,7 +95,11 @@ impl App {
                 .unwrap_or(home()?.join(".config"))
                 .join("gpu"),
         };
-        Self::load(&std::path::absolute(dir)?)
+        Self::load(&std::path::absolute(dir)?).context(crate::output::failure(
+            "CONFIGURATION",
+            3,
+            "could not load the local profile",
+        ))
     }
     pub fn load(dir: &Path) -> Result<Self> {
         let mut defaults = serde_json::to_value(Config {
@@ -157,7 +161,7 @@ pub fn lock_file(path: &Path, message: &str) -> Result<FileLock> {
         .mode(0o600)
         .open(path)?;
     file.try_lock_exclusive()
-        .map_err(|_| anyhow::anyhow!("{message}"))?;
+        .map_err(|_| crate::output::failure("CONFLICT", 6, message))?;
     Ok(FileLock(file))
 }
 pub fn read_optional<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
@@ -209,6 +213,5 @@ pub fn api_key() -> Result<String> {
     Ok(credentials.apikey)
 }
 pub fn print_json(value: &impl Serialize) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(value)?);
-    Ok(())
+    crate::output::data(value)
 }

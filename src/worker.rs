@@ -111,7 +111,7 @@ pub async fn download_model(dir: &Path, model: &ModelPreset) -> Result<()> {
     match fs::metadata(&dest) {
         Ok(_) => {
             verify_model(&dest, model)?;
-            println!("GGUF already present and verified");
+            crate::output::outputln!("GGUF already present and verified");
             return Ok(());
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -190,7 +190,7 @@ pub async fn download_model(dir: &Path, model: &ModelPreset) -> Result<()> {
         format!("{}.verified.json", partial.display()),
         format!("{}.verified.json", dest.display()),
     );
-    println!("GGUF downloaded and SHA-256 verified");
+    crate::output::outputln!("GGUF downloaded and SHA-256 verified");
     Ok(())
 }
 pub async fn supervisor(action: &str) -> Result<()> {
@@ -238,7 +238,7 @@ pub async fn worker_check() -> Result<()> {
         ],
     ];
     for args in checks {
-        println!("Checking: {}", args[0]);
+        crate::output::outputln!("Checking: {}", args[0]);
         process::command(args[0], &args[1..]).await?;
     }
     Ok(())

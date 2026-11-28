@@ -126,7 +126,9 @@ impl App {
     }
     pub async fn selected(&self, api: &Api) -> Result<Pod> {
         if self.state.pod_id.is_empty() {
-            bail!("no Pod selected: use fastgpu up");
+            return Err(
+                crate::output::failure("NOT_FOUND", 7, "no Pod selected: use fastgpu up").into(),
+            );
         }
         api.pod(&self.state.pod_id).await
     }
@@ -196,22 +198,17 @@ impl App {
             TcpListener::bind(("127.0.0.1", port as u16))
                 .with_context(|| format!("port {port} is in use: choose --local-port"))?,
         );
-        process::run(
-            self.tunnel_command(pod).args([
-                "-M",
-                "-fN",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ExitOnForwardFailure=yes",
-                "-L",
-                &format!("127.0.0.1:{port}:127.0.0.1:8080"),
-                &host,
-            ]),
-            None,
-            false,
-            false,
-        )
+        process::background(self.tunnel_command(pod).args([
+            "-M",
+            "-fN",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-L",
+            &format!("127.0.0.1:{port}:127.0.0.1:8080"),
+            &host,
+        ]))
         .await?;
         self.state.tunnel_port = port;
         self.save_state()

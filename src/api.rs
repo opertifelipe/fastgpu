@@ -42,7 +42,11 @@ impl Api {
     pub fn new() -> Result<Self> {
         Ok(Self {
             base: "https://api.runpod.io/v2".into(),
-            key: api_key()?,
+            key: api_key().context(crate::output::failure(
+                "AUTHENTICATION",
+                4,
+                "RunPod credentials unavailable",
+            ))?,
             http: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,

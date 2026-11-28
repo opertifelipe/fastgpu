@@ -145,6 +145,22 @@ The published Rust image is `felipeoperti/fastgpu-workspace:0.3.0`. An existing 
 
 See [the image reference and validated digest](docs/manual.md#container-image) for reproducible selection and custom builds.
 
+## Automation and AI agents
+
+Use the global `--json` flag for a single result envelope on stdout, including failures. Structured results are in `data`; command text and remote stdout are in `output`. Errors include a stable `error.code` and the process `error.exit_code`. JSON mode never prompts and requires an explicit command for `shell`.
+
+```sh
+fastgpu --json config
+fastgpu --json up --small --dry-run --volume VOLUME_ID --max-price 1.50
+fastgpu --json --timeout 1800 up --small --skip-model --volume VOLUME_ID --max-price 1.50
+fastgpu --json --timeout 120 shell --cwd home:projects/experiment python evaluate.py
+fastgpu --json status
+```
+
+JSON mode reports a running heartbeat every 15 seconds on stderr alongside diagnostics. Use `--progress` to enable elapsed-time messages in normal mode. `--timeout SECONDS` bounds the whole local operation; timeouts and interruptions can leave compute or remote jobs running. Inspect `status`, `pods`, and `recover` before retrying. Release compute explicitly with `down` when authorized; `undeploy` only stops inference.
+
+These client features ship in npm 0.4.0 and remain compatible with the 0.3.0 worker image. `connect --json` now uses the common envelope; read its connection fields from `data`. See the [automation contract and error codes](docs/manual.md#automation-and-ai-agents).
+
 ## Documentation and development
 
 - [Complete CLI reference](docs/manual.md): all commands, flags, defaults, storage, recovery, and validation limits.
