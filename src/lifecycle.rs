@@ -44,6 +44,11 @@ pub fn capacity_rejected(error: &anyhow::Error) -> bool {
 impl App {
     pub async fn select_volume(&self, api: &Api, selector: &str) -> Result<Volume> {
         let volumes = api.volumes().await?;
+        if volumes.is_empty() {
+            bail!(
+                "no Network Volumes found on RunPod; create one with 'fastgpu volumes create workspace --size 50', then run 'fastgpu init --volume workspace'"
+            );
+        }
         let selector = if selector.is_empty() {
             &self.config.volume
         } else {
@@ -53,7 +58,6 @@ impl App {
             return resolve_volume(&volumes, selector);
         }
         match volumes.as_slice() {
-            [] => bail!("no Network Volume: use fastgpu volumes create"),
             [volume] => Ok(volume.clone()),
             _ => {
                 let labels: Vec<_> = volumes

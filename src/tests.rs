@@ -800,6 +800,26 @@ async fn volume_deletion_protects_selection_attachment_and_confirmation() {
     }
 }
 #[tokio::test]
+async fn empty_volume_list_explains_creation_even_with_a_saved_selection() {
+    let server = server(|_| ok(json!({"networkVolumes":[]}))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), &server);
+    for saved in ["", "removed-volume"] {
+        app.config.volume = saved.into();
+        for selector in ["", "missing-volume"] {
+            let error = app
+                .select_volume(&api(&server), selector)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("no Network Volumes found on RunPod"));
+            assert!(error.contains("fastgpu volumes create workspace --size 50"));
+            assert!(error.contains("fastgpu init --volume workspace"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn regions_lists_data_centers_with_storage_tiers_and_gpu_availability() {
     let expected = json!([
         {"id":"EU-RO-1","region":"EUROPE","networkVolumeTypes":["STANDARD"],
