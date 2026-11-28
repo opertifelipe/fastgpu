@@ -54,7 +54,7 @@ fastgpu init --volume ID_OR_NAME --image felipeoperti/fastgpu-workspace:0.3.0
 fastgpu up --small --dry-run
 ```
 
-Replace `ID_OR_NAME` with your volume's ID or unique name. If you need new storage, explicitly create it with `fastgpu volumes create workspace --size 50 --datacenter DATA_CENTER_ID`; storage is paid independently of compute.
+Replace `ID_OR_NAME` with your volume's ID or unique name. If you need new storage, explicitly create it with `fastgpu volumes create workspace --size 50`; this defaults to `EU-RO-1`. Use `fastgpu regions` to list available data centers with storage tiers and GPU availability, and `--datacenter DATA_CENTER_ID` to choose another location. Storage is paid independently of compute.
 
 Start the environment when the plan is suitable:
 

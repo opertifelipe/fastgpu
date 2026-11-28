@@ -800,6 +800,40 @@ async fn volume_deletion_protects_selection_attachment_and_confirmation() {
     }
 }
 #[tokio::test]
+async fn regions_lists_data_centers_with_storage_tiers_and_gpu_availability() {
+    let expected = json!([
+        {"id":"EU-RO-1","region":"EUROPE","networkVolumeTypes":["STANDARD"],
+         "gpuAvailability":[{"id":"NVIDIA GeForce RTX 3090","availability":"LOW"}]},
+        {"id":"US-TEST-1","region":"NORTH_AMERICA","networkVolumeTypes":[],
+         "gpuAvailability":[]}
+    ]);
+    let data_centers = expected.clone();
+    let server = server(move |r| {
+        assert_eq!(r.method, "GET");
+        assert_eq!(r.path, "/catalog/datacenters?include=GPU_AVAILABILITY");
+        ok(json!({"dataCenters":data_centers}))
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), &server);
+    crate::output::OUTPUT
+        .scope(
+            std::cell::RefCell::new(crate::output::Output::default()),
+            async {
+                let result = dispatch(&mut app, &["regions"]).await;
+                let value = crate::output::envelope(&result);
+                assert_eq!(value["ok"], true, "{value}");
+                assert_eq!(value["data"], expected);
+                assert_eq!(value["output"], "");
+            },
+        )
+        .await;
+    assert!(!dir.path().join("lock").exists());
+    assert!(!dir.path().join("config.json").exists());
+    assert!(!dir.path().join("state.json").exists());
+}
+
+#[tokio::test]
 async fn volume_resize_cannot_shrink_and_explicit_create_works() {
     let server = server(|r| {
         if r.method == "GET" {
@@ -808,7 +842,14 @@ async fn volume_resize_cannot_shrink_and_explicit_create_works() {
         assert_eq!(r.method, "POST");
         assert_eq!(r.path, "/network-volumes");
         assert_eq!(r.body["size"], 100);
-        assert_eq!(r.body["dataCenter"], "TEST");
+        assert_eq!(
+            r.body["dataCenter"],
+            if r.body["name"] == "default" {
+                "EU-RO-1"
+            } else {
+                "TEST"
+            }
+        );
         ok(json!({"id":"created"}))
     })
     .await;
@@ -819,6 +860,9 @@ async fn volume_resize_cannot_shrink_and_explicit_create_works() {
             .await
             .is_err()
     );
+    dispatch(&mut app, &["volumes", "create", "default", "--size", "100"])
+        .await
+        .unwrap();
     dispatch(
         &mut app,
         &[

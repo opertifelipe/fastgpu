@@ -311,6 +311,12 @@ pub enum Commands {
         #[command(subcommand)]
         command: Option<VolumeCommand>,
     },
+    /// List available RunPod regions and data centers
+    ///
+    /// Print data centers as JSON, including region, supported storage tiers,
+    /// and current GPU availability. Requires RunPod credentials; does not
+    /// create or modify resources.
+    Regions,
     /// Show hardware, storage, status, networking, and connection commands
     ///
     /// Print a JSON overview of the selected Pod using the RunPod API, including
@@ -560,9 +566,9 @@ pub enum VolumeCommand {
     },
     /// Create a Network Volume (paid storage)
     ///
-    /// Allocate persistent storage in the explicitly selected RunPod data center.
-    /// Requires a name, --size between 10 and 4096 GB, and --datacenter. STANDARD
-    /// is the default tier; HIGH_PERFORMANCE depends on provider availability.
+    /// Allocate persistent storage in EU-RO-1 unless --datacenter overrides it.
+    /// Requires a name and --size between 10 and 4096 GB. STANDARD is the
+    /// default tier; HIGH_PERFORMANCE depends on provider availability.
     /// Print the created volume as JSON. Does not select it or create a Pod;
     /// use volumes use afterward. Storage charges begin independently of compute.
     Create {
@@ -575,7 +581,7 @@ pub enum VolumeCommand {
         size: i64,
         #[arg(
             long,
-            default_value = "",
+            default_value = "EU-RO-1",
             help = "RunPod data center ID; constrains future GPU placement"
         )]
         datacenter: String,
@@ -918,6 +924,19 @@ impl App {
             }
             Commands::Volumes { command } => {
                 self.volumes(command.unwrap_or(VolumeCommand::List)).await
+            }
+            Commands::Regions => {
+                let value = self
+                    .client()?
+                    .request(
+                        Method::GET,
+                        "/catalog/datacenters?include=GPU_AVAILABILITY",
+                        None,
+                    )
+                    .await?;
+                print_json(&serde_json::from_value::<Vec<serde_json::Value>>(
+                    value["dataCenters"].clone(),
+                )?)
             }
             Commands::Info { live } => print_json(&self.info(live).await?),
             Commands::Connect {

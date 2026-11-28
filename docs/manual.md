@@ -1,6 +1,6 @@
 # fastgpu CLI reference
 
-This manual describes the client features distributed in **npm 0.4.0**, compatible with the **0.3.0 worker**, and the commands implemented in [src/cli.rs](../src/cli.rs). Commands run on your local computer unless marked as container internals. Names such as `POD_ID`, `ID_OR_NAME`, and `DATA_CENTER_ID` are placeholders to replace.
+This manual describes the client features distributed in **npm 0.4.1**, compatible with the **0.3.0 worker**, and the commands implemented in [src/cli.rs](../src/cli.rs). Commands run on your local computer unless marked as container internals. Names such as `POD_ID`, `ID_OR_NAME`, and `DATA_CENTER_ID` are placeholders to replace.
 
 For a short introduction, use the [README](../README.md). For Rust lessons, implementation details, SSH internals, and public npm distribution, use [the development course](how-to.md).
 
@@ -54,7 +54,7 @@ Install the public `fastgpu` package with `npm install -g fastgpu`; update it wi
 
 ```sh
 make npm-package
-npm install -g ./dist/fastgpu-0.4.0.tgz
+npm install -g ./dist/fastgpu-0.4.1.tgz
 command -v fastgpu
 fastgpu --version
 ```
@@ -188,6 +188,7 @@ The image initializes `.cache` under the home directory. Create directories for 
 | `deploy`, `undeploy` | Start or stop the managed inference service |
 | `tunnel`, `connect` | Manage a model tunnel or print connection commands |
 | `logs`, `doctor`, `cost`, `info` | Diagnostics and resource information |
+| `regions` | List available RunPod data centers, storage tiers, and GPU availability |
 | `volumes` | List, show, select, create, rename, resize, or delete Network Volumes |
 
 Every command accepts `-h`/`--help`. The singular `volume` aliases `volumes`. Internal `worker` commands are documented [below](#internal-worker-commands) and hidden from the main help. There is no `mkdir` subcommand; use `shell mkdir -p`.
@@ -632,6 +633,14 @@ Credential-bearing environment/registry fields are omitted from provider details
 
 ## Network Volumes
 
+### fastgpu regions
+
+```sh
+fastgpu regions
+```
+
+List available RunPod data centers as JSON, including IDs, geographic regions, supported Network Volume tiers, and current GPU availability. Requires API credentials but no selected Pod or volume. Does not create or modify resources. Use a returned data center ID with `volumes create --datacenter` to override the default `EU-RO-1`.
+
 ### fastgpu volumes
 
 `fastgpu volumes` defaults to `volumes list`. `fastgpu volume ...` is an alias. Selectors use exact IDs first, otherwise unique names. Duplicate names require an ID. Operations act on account storage; switching a local selection does not move data between volumes or data centers.
@@ -659,10 +668,10 @@ Save the resolved volume ID to the profile. Refuse if a selected Pod uses a diff
 ### fastgpu volumes create
 
 ```text
-fastgpu volumes create NAME --size GB --datacenter DATA_CENTER_ID [--type TYPE]
+fastgpu volumes create NAME --size GB [--datacenter DATA_CENTER_ID] [--type TYPE]
 ```
 
-Create paid storage explicitly. `--size` must be 10–4096 GB and `--datacenter` must be nonempty. `--type` defaults to `STANDARD`; the other accepted value is `HIGH_PERFORMANCE`. Availability is provider-dependent. The CLI does not offer a data-center-list command: use RunPod's console/API to choose a supported location.
+Create paid storage explicitly. `--size` must be 10–4096 GB. `--datacenter` defaults to `EU-RO-1`; an override must be nonempty. Use `fastgpu regions` to list available data centers and their supported storage tiers. `--type` defaults to `STANDARD`; the other accepted value is `HIGH_PERFORMANCE`. Availability is provider-dependent.
 
 Print the created volume as JSON, without selecting it or starting a Pod. Use `volumes use` afterward if desired. The volume's data center constrains future Pod placement.
 
