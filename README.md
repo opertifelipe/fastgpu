@@ -59,14 +59,14 @@ Replace `ID_OR_NAME` with your volume's ID or unique name. If you need new stora
 Start the environment when the plan is suitable:
 
 ```sh
-fastgpu up --small --skip-model --max-price 1.50
+fastgpu up --small --max-price 1.50
 fastgpu doctor --remote
 fastgpu shell
 ```
 
 `small` selects the cheapest compatible offer below $1.50/hour. Other size bands and exact selection rules are in the [CLI reference](docs/manual.md#fastgpu-up). Availability depends on the volume's data center. `--max-price` caps a new Pod's compute rate, not storage charges or total spend.
 
-`up` reuses the selected Pod. It does not change that Pod's image or GPU. Without `--skip-model`, it also prepares the Qwen preset, approximately 16.5 GB. It does not start inference.
+`up` reuses the selected Pod. It does not change that Pod's image or GPU, download models, or start inference. The first `deploy qwen3.8-27b` downloads and verifies the Qwen preset (approximately 16.5 GB); subsequent deployments reuse the verified file on the Network Volume.
 
 ## Persistent files and remote work
 
@@ -116,7 +116,7 @@ fastgpu deploy home:checkpoints/experiment --engine vllm --name my-model --conte
 
 llama.cpp requires GGUF. vLLM also supports compatible checkpoints and Hugging Face IDs; Ollama imports compatible models into its own persistent store. Engine compatibility and VRAM requirements vary. Only one managed inference service runs at a time; changing the model or engine replaces it.
 
-`fastgpu model list` lists installed GGUFs and their deploy targets. `fastgpu model pull nanbeige4.3-33b` downloads the second preset without starting inference. See [model management and deployment](docs/manual.md#models-and-inference) for every option, tokenizer requirements, Modelfiles, and model verification.
+`fastgpu model available` lists downloadable presets with their filenames and sizes, without needing a Pod or RunPod credentials. `fastgpu model list` lists installed GGUFs and their deploy targets. `fastgpu model pull nanbeige4.3-33b` downloads the second preset without starting inference. See [model management and deployment](docs/manual.md#models-and-inference) for every option, tokenizer requirements, Modelfiles, and model verification.
 
 ## Inspect and finish
 
@@ -152,7 +152,7 @@ Use the global `--json` flag for a single result envelope on stdout, including f
 ```sh
 fastgpu --json config
 fastgpu --json up --small --dry-run --volume VOLUME_ID --max-price 1.50
-fastgpu --json --timeout 1800 up --small --skip-model --volume VOLUME_ID --max-price 1.50
+fastgpu --json --timeout 1800 up --small --volume VOLUME_ID --max-price 1.50
 fastgpu --json --timeout 120 shell --cwd home:projects/experiment python evaluate.py
 fastgpu --json status
 ```

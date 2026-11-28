@@ -6,7 +6,7 @@ use crate::{
         worker_ready,
     },
     lifecycle::mounted,
-    models::{MODEL_ALIAS, MODEL_DIR, list_models, preset, valid_model},
+    models::{MODEL_ALIAS, MODEL_DIR, list_models, preset, preset_aliases, valid_model},
     process::find_program,
     ssh::{quote, remote_path, shell_words},
     worker::{Deployment, prepare_model, supervisor, worker_check, worker_serve},
@@ -85,12 +85,12 @@ pub enum Commands {
     /// Create or resume one Pod (default size: small)
     ///
     /// Reuse the selected Pod, starting it if stopped, or create one paid On-Demand
-    /// GPU Pod in the selected Network Volume's data center. Wait for SSH and,
-    /// unless --skip-model is set, download and verify the default Qwen GGUF.
+    /// GPU Pod in the selected Network Volume's data center. Wait for SSH.
+    /// Models are downloaded by deploy or an explicit model pull.
     /// Does not start inference or copy local project files. An existing Pod keeps
     /// its GPU and image; run down before replacing it. Flags affect this invocation.
     ///
-    /// Examples: fastgpu up --small --dry-run; fastgpu up --small --skip-model
+    /// Examples: fastgpu up --small --dry-run; fastgpu up --small
     Up(Up),
     /// List Pods without modifying them
     ///
@@ -214,9 +214,10 @@ pub enum Commands {
     },
     /// Manage persistent GGUF models
     ///
-    /// Download a supported preset with model pull, or inspect installed GGUF
-    /// files with model list. Both commands run on the selected Pod and use the
-    /// Network Volume; neither starts inference. With no subcommand, show help.
+    /// Browse downloadable presets locally with model available. Download a
+    /// preset with model pull, or inspect installed GGUF files with model list.
+    /// Pull and list use the selected Pod and its Network Volume; neither starts
+    /// inference. With no subcommand, show help.
     Model {
         #[command(subcommand)]
         command: Option<ModelCommand>,
@@ -376,8 +377,8 @@ pub struct Up {
     volume: String,
     #[arg(long, help = "Show the plan without creating resources")]
     dry_run: bool,
-    #[arg(long, help = "Skip the GGUF download")]
-    skip_model: bool,
+    #[arg(long = "skip-model", hide = true)]
+    _skip_model: bool,
     #[arg(
         long,
         help = "Maximum compute price in USD/hour; storage is billed separately"
@@ -458,6 +459,12 @@ pub struct Deploy {
 }
 #[derive(Subcommand)]
 pub enum ModelCommand {
+    /// List downloadable presets with their filenames and sizes
+    ///
+    /// Print the built-in model catalog as JSON. Runs locally without RunPod
+    /// credentials or a Pod. Use an alias with model pull or deploy to download
+    /// it onto the Network Volume.
+    Available,
     /// Download and verify a preset: nanbeige4.3-33b, qwen3.8-27b
     ///
     /// Download the pinned GGUF directly onto the selected Pod's Network Volume
@@ -674,9 +681,7 @@ impl App {
                 if let Some(v) = options.disk {
                     self.config.container_disk_gb = v;
                 }
-                let pod = self
-                    .up(&options.volume, size, options.dry_run, options.skip_model)
-                    .await?;
+                let pod = self.up(&options.volume, size, options.dry_run).await?;
                 if crate::output::enabled() && !options.dry_run {
                     return print_json(&json!({"pod":pod,"local":self.state}));
                 }
@@ -809,6 +814,12 @@ impl App {
                     return Ok(());
                 };
                 let args = match command {
+                    ModelCommand::Available => {
+                        return print_json(&preset_aliases().map(|alias| {
+                            let model = preset(alias).unwrap();
+                            json!({"model":alias,"file":model.file,"size_bytes":model.size})
+                        }));
+                    }
                     ModelCommand::Pull { model } => {
                         valid_model(&model)?;
                         vec!["prepare".into(), model]
@@ -1032,7 +1043,7 @@ impl App {
             d.tokenizer = model_path(&d.tokenizer)?;
         }
         validate_deployment(&d)?;
-        let pod = self.up("", "small", false, true).await?;
+        let pod = self.up("", "small", false).await?;
         self.check_worker(&pod).await?;
         self.remote(
             &pod,

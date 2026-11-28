@@ -24,6 +24,7 @@ fn version_help_and_config_without_credentials() {
         vec!["worker", "--help"],
         vec!["config"],
         vec!["model"],
+        vec!["model", "available"],
         vec!["status"],
     ] {
         let output = cli(dir.path()).args(&args).output().unwrap();
@@ -74,6 +75,7 @@ fn json_results_cover_global_flags_help_and_empty_state() {
         vec!["--json", "status"],
         vec!["--json", "recover"],
         vec!["--json", "model"],
+        vec!["--json", "model", "available"],
         vec!["--json", "--help"],
         vec!["--help", "--json"],
         vec!["connect", "--help", "--json"],
@@ -96,6 +98,15 @@ fn json_results_cover_global_flags_help_and_empty_state() {
         }
         if args.contains(&"config") {
             assert_eq!(value["data"]["local_port"], 8080);
+            assert_eq!(value["output"], "");
+        }
+        if args.contains(&"available") {
+            let models = value["data"].as_array().unwrap();
+            for alias in ["qwen3.8-27b", "nanbeige4.3-33b"] {
+                let model = models.iter().find(|m| m["model"] == alias).unwrap();
+                assert!(model["file"].as_str().unwrap().ends_with(".gguf"));
+                assert!(model["size_bytes"].as_u64().unwrap() > 0);
+            }
             assert_eq!(value["output"], "");
         }
     }

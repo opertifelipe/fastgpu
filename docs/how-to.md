@@ -646,7 +646,7 @@ sequenceDiagram
 1. `main.rs` runs `execute` alongside signal listeners. An interrupt cancels the selected local future; it cannot reverse an accepted provider request.
 2. `Cli::try_parse` builds `Deploy`. `App::dispatch` acquires the profile lock before the deployment flow changes state.
 3. `App::deploy` applies invocation overrides, resolves target syntax, derives the served name, and calls `validate_deployment`.
-4. `App::up` reuses or creates the Pod and persists its identity. It skips default preparation here because the worker will prepare the actual requested target.
+4. `App::up` reuses or creates the Pod and persists its identity. Startup does not prepare models; the deployment worker prepares the requested target on demand.
 5. `check_worker` requires the matching version. A local upgrade alone cannot replace `/usr/local/bin/fastgpu` in an existing image.
 6. `serde_json::to_vec` encodes the manifest; `remote` sends it to `fastgpu worker deploy` through stdin. The manifest is not pasted into a shell command or mixed with API credentials.
 7. `worker_deploy` locks remote deployment state, resolves the preset, checks integrity and persistent paths, and computes the desired fingerprint. An identical ready manifest returns early. Otherwise it stops the prior service, saves the desired manifest, and asks Supervisor to start `inference`.

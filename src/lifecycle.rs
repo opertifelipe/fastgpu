@@ -121,13 +121,7 @@ impl App {
             )
         })?
     }
-    pub async fn up(
-        &mut self,
-        selector: &str,
-        size: &str,
-        dry: bool,
-        skip_model: bool,
-    ) -> Result<Pod> {
+    pub async fn up(&mut self, selector: &str, size: &str, dry: bool) -> Result<Pod> {
         let api = self.client()?;
         loop {
             if !self.state.pod_id.is_empty() {
@@ -152,20 +146,7 @@ impl App {
                         if pod.status == "EXITED" {
                             api.action(&pod.id, "start").await?;
                         }
-                        let pod = self.await_ready(&api, &pod.id).await?;
-                        if !skip_model {
-                            self.check_worker(&pod).await?;
-                            self.remote(
-                                &pod,
-                                &["fastgpu", "worker", "prepare"],
-                                None,
-                                false,
-                                false,
-                                false,
-                            )
-                            .await?;
-                        }
-                        return Ok(pod);
+                        return self.await_ready(&api, &pod.id).await;
                     }
                     Err(e) if !is_status(&e, 404) => return Err(e),
                     _ => {
@@ -291,20 +272,7 @@ impl App {
             let _ = self.save_state();
             bail!("actual cost exceeds --max-price; Pod terminated, volume retained");
         }
-        let pod = self.await_ready(&api, &pod.id).await?;
-        if !skip_model {
-            self.check_worker(&pod).await?;
-            self.remote(
-                &pod,
-                &["fastgpu", "worker", "prepare"],
-                None,
-                false,
-                false,
-                false,
-            )
-            .await?;
-        }
-        Ok(pod)
+        self.await_ready(&api, &pod.id).await
     }
     pub async fn down(&mut self) -> Result<()> {
         let api = self.client()?;

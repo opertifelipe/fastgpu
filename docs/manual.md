@@ -99,7 +99,7 @@ Use RunPod credentials with access to the operations you intend to perform. Volu
 fastgpu volumes list
 fastgpu init --volume ID_OR_NAME --image felipeoperti/fastgpu-workspace:0.3.0
 fastgpu up --small --dry-run
-fastgpu up --small --skip-model
+fastgpu up --small
 ```
 
 A Network Volume must already exist. If necessary, create one explicitly with [volumes create](#fastgpu-volumes-create). With multiple volumes and no saved or explicit selection, `init`/`up` prompt only in an interactive terminal; otherwise they fail instead of guessing.
@@ -184,7 +184,7 @@ The image initializes `.cache` under the home directory. Create directories for 
 | `stop`, `down`, `recover` | Stop compute, terminate the managed Pod, or resolve uncertain creation state |
 | `shell`, `code` | Remote command/shell or local VS Code on a remote folder |
 | `push`, `pull` | Local-to-remote or remote-to-local copies |
-| `model pull`, `model list` | Prepare presets or list persistent GGUF files |
+| `model available`, `model pull`, `model list` | Browse downloadable presets, download one, or list installed GGUF files |
 | `deploy`, `undeploy` | Start or stop the managed inference service |
 | `tunnel`, `connect` | Manage a model tunnel or print connection commands |
 | `logs`, `doctor`, `cost`, `info` | Diagnostics and resource information |
@@ -286,11 +286,11 @@ Print the effective local profile as JSON, including defaults. It requires no AP
 
 ```text
 fastgpu up [--small | --medium | --large | --xlarge]
-           [--volume VOLUME] [--dry-run] [--skip-model]
+           [--volume VOLUME] [--dry-run]
            [--max-price USD_PER_HOUR] [--min-vram GB] [--image IMAGE] [--disk GB]
 ```
 
-Create one Secure Cloud On-Demand NVIDIA GPU Pod on the selected volume, or reuse the already selected Pod. Creation requests one GPU, at least four vCPUs, and the profile's minimum system RAM. A stopped selected Pod is started before waiting for SSH. After startup, Qwen is prepared unless `--skip-model` is set. Inference and local-project uploads are separate operations.
+Create one Secure Cloud On-Demand NVIDIA GPU Pod on the selected volume, or reuse the already selected Pod. Creation requests one GPU, at least four vCPUs, and the profile's minimum system RAM. A stopped selected Pod is started before waiting for SSH. Startup does not download or prepare models. Use `deploy MODEL` to download a preset when first serving it, or `model pull MODEL` to download it explicitly. Inference and local-project uploads are separate operations.
 
 | Size | Catalog compute-rate band | Selection within compatible offers |
 | --- | --- | --- |
@@ -306,7 +306,7 @@ These are CLI selection bands, not fixed provider prices or VRAM sizes. Offers m
 | Size flags | Mutually exclusive; affect new Pod selection |
 | `--volume` | Override the saved volume for this invocation; refuse if it differs from the selected Pod's volume |
 | `--dry-run` | Read API data and print a plan or the selected Pod; do not create/start a Pod or download models |
-| `--skip-model` | Skip default Qwen preparation |
+| `--skip-model` | Hidden compatibility flag; accepted but unnecessary because startup never downloads models |
 | `--max-price` | Filter catalog rates and check actual new-Pod compute cost; does not cap storage or total spend |
 | `--min-vram` | Minimum GPU VRAM in GB, default from profile |
 | `--image` | Image for a newly created Pod |
@@ -462,7 +462,15 @@ Reuse a live managed tunnel on the same port. To change ports, close it first. T
 
 ### fastgpu model
 
-With no subcommand, show model help. Model operations use the selected Pod and require a matching worker version. They do not start a Pod automatically.
+With no subcommand, show model help. `model available` reads the built-in catalog locally. `model pull` and `model list` use the selected Pod and require a matching worker version. They do not start a Pod automatically.
+
+### fastgpu model available
+
+```sh
+fastgpu model available
+```
+
+List all presets supported by `model pull` and `deploy`, with each model alias, GGUF filename, and size in bytes. Runs locally without credentials, a Pod, or a download. Results are JSON; `--json` puts the catalog in the result envelope's `data` field. Use `model list` to inspect files already installed on the volume.
 
 ### fastgpu model pull
 

@@ -548,10 +548,10 @@ async fn uncertain_creation_is_reconciled_without_duplicate() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path(), &server);
     fixture_keys(&app);
-    assert!(app.up("v", "small", false, true).await.is_err());
+    assert!(app.up("v", "small", false).await.is_err());
     assert!(!app.state.pending_name.is_empty());
     let mut app = super::tests::app(dir.path(), &server);
-    app.up("", "small", true, true).await.unwrap();
+    app.up("", "small", true).await.unwrap();
     assert_eq!(app.state.pod_id, "created");
     assert_eq!(*posts.lock().unwrap(), 1);
 }
@@ -631,7 +631,7 @@ async fn startup_blocks_existing_unselected_pods_across_pages() {
         let dir = tempfile::tempdir().unwrap();
         assert!(
             app(dir.path(), &server)
-                .up("", "large", false, true)
+                .up("", "large", false)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -649,7 +649,7 @@ async fn startup_fails_closed_when_listing_fails() {
     let dir = tempfile::tempdir().unwrap();
     assert!(is_status(
         &app(dir.path(), &server)
-            .up("", "small", false, true)
+            .up("", "small", false)
             .await
             .unwrap_err(),
         403
@@ -671,9 +671,9 @@ async fn selected_pod_is_reused_on_dry_run_and_volume_change_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path(), &server);
     app.state.pod_id = "p".into();
-    assert_eq!(app.up("", "xlarge", true, true).await.unwrap().id, "p");
+    assert_eq!(app.up("", "xlarge", true).await.unwrap().id, "p");
     assert!(
-        app.up("v", "small", true, true)
+        app.up("v", "small", true)
             .await
             .unwrap_err()
             .to_string()
@@ -701,7 +701,7 @@ async fn actual_price_cap_terminates_only_created_pod() {
     fixture_keys(&app);
     app.config.max_price = 1.0;
     assert!(
-        app.up("", "small", false, true)
+        app.up("", "small", false)
             .await
             .unwrap_err()
             .to_string()
@@ -1307,7 +1307,35 @@ fn running_pod() -> Value {
     json!({"id":"p","status":"RUNNING","ssh":{"direct":{"host":"203.0.113.10","port":22022}},"mounts":{"network":[{"volumeId":"v"}]}})
 }
 #[tokio::test]
-async fn startup_resumes_and_reuses_selected_pod_with_ssh() {
+async fn startup_creates_a_pod_without_preparing_models() {
+    let server = server(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/pods") => ok(json!({"pods":[]})),
+        ("GET", "/network-volumes") => ok(volume_list()),
+        ("GET", path) if path.starts_with("/catalog/gpus?") => ok(catalog()),
+        ("POST", "/pods") | ("GET", "/pods/p") => ok(running_pod()),
+        _ => panic!("unexpected {} {}", r.method, r.path),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    let app = App::load(&profile).unwrap();
+    app.save_config().unwrap();
+    fixture_keys(&app);
+    stub_program(
+        dir.path(),
+        "ssh",
+        "printf '%s\\n' \"$@\" >> \"$FASTGPU_TEST_CAPTURE\"\nfor arg do case \"$arg\" in *--version*) echo 'fastgpu version 0.3.0';; esac; done",
+    );
+    let output = fixture_cli(dir.path(), &server, &["up"]).await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(App::load(&profile).unwrap().state.pod_id, "p");
+    let captured = fs::read_to_string(dir.path().join("arguments")).unwrap();
+    assert!(captured.contains("/run/gpu/ready"));
+    assert!(!captured.contains("prepare"), "{captured}");
+}
+
+#[tokio::test]
+async fn startup_resumes_and_reuses_selected_pod_without_preparing_models() {
     for initial in ["RUNNING", "EXITED"] {
         let mut status = initial;
         let starts = Arc::new(Mutex::new(0));
@@ -1331,7 +1359,7 @@ async fn startup_resumes_and_reuses_selected_pod_with_ssh() {
         stub_program(
             dir.path(),
             "ssh",
-            "for arg do case \"$arg\" in *--version*) echo 'fastgpu version 0.3.0';; esac; done",
+            "printf '%s\\n' \"$@\" >> \"$FASTGPU_TEST_CAPTURE\"\nfor arg do case \"$arg\" in *--version*) echo 'fastgpu version 0.3.0';; esac; done",
         );
         for args in [vec!["up"], vec!["up", "--small", "--skip-model"]] {
             let output = fixture_cli(dir.path(), &server, &args).await;
@@ -1342,6 +1370,8 @@ async fn startup_resumes_and_reuses_selected_pod_with_ssh() {
             );
             assert!(String::from_utf8_lossy(&output.stderr).contains("already exists"));
         }
+        let captured = fs::read_to_string(dir.path().join("arguments")).unwrap();
+        assert!(!captured.contains("prepare"), "{captured}");
         assert_eq!(
             *starts.lock().unwrap(),
             if initial == "EXITED" { 1 } else { 0 }
