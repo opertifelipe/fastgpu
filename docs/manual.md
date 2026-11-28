@@ -1,6 +1,6 @@
 # fastgpu CLI reference
 
-This manual describes the client features distributed in **npm 0.4.1**, compatible with the **0.3.0 worker**, and the commands implemented in [src/cli.rs](../src/cli.rs). Commands run on your local computer unless marked as container internals. Names such as `POD_ID`, `ID_OR_NAME`, and `DATA_CENTER_ID` are placeholders to replace.
+This manual describes the client features distributed in **npm 0.4.4**, compatible with the **0.3.0 worker**, and the commands implemented in [src/cli.rs](../src/cli.rs). Commands run on your local computer unless marked as container internals. Names such as `POD_ID`, `ID_OR_NAME`, and `DATA_CENTER_ID` are placeholders to replace.
 
 For a short introduction, use the [README](../README.md). For Rust lessons, implementation details, SSH internals, and public npm distribution, use [the development course](how-to.md).
 
@@ -54,7 +54,7 @@ Install the public `fastgpu` package with `npm install -g fastgpu`; update it wi
 
 ```sh
 make npm-package
-npm install -g ./dist/fastgpu-0.4.1.tgz
+npm install -g ./dist/fastgpu-0.4.4.tgz
 command -v fastgpu
 fastgpu --version
 ```
@@ -97,7 +97,7 @@ Use RunPod credentials with access to the operations you intend to perform. Volu
 
 ```sh
 fastgpu volumes list
-fastgpu init --volume ID_OR_NAME --image felipeoperti/fastgpu-workspace:0.3.0
+fastgpu init --volume ID_OR_NAME
 fastgpu up --small --dry-run
 fastgpu up --small
 ```
@@ -265,11 +265,11 @@ No arguments shows the root help and ASCII logo, just like requesting root help.
 fastgpu init [--image IMAGE] [--ssh-key SSH_KEY] [--registry REGISTRY] [--volume VOLUME]
 ```
 
-Select an existing Network Volume, prepare the SSH identity, and save the local configuration. Requires the RunPod API but creates neither a Pod nor a volume.
+Select an existing Network Volume, prepare the SSH identity, and save the local configuration. Every invocation resets the image to `felipeoperti/fastgpu-workspace:latest`, replacing an older saved tag or digest, unless `--image` is explicitly provided. Requires the RunPod API but creates neither a Pod nor a volume.
 
 | Option | Effect |
 | --- | --- |
-| `--image` | Save a container tag or digest for future Pods |
+| `--image` | Override `latest` with a specific container tag or digest for future Pods |
 | `--ssh-key` | Save the local private key path; require its public companion if the private key exists |
 | `--registry` | Save a RunPod registry credential ID for a private image; an empty value clears it |
 | `--volume` | Resolve an existing volume by ID or unique name; otherwise reuse the saved selector or prompt |
@@ -705,7 +705,9 @@ Set total capacity, not an increment. The requested size must be at least the cu
 fastgpu volumes delete ID_OR_NAME --confirm EXACT_VOLUME_ID
 ```
 
-Permanently delete an unprotected volume and its data. Confirmation must match the resolved ID, even if selecting by name. Refuse a volume whose ID matches `config.volume` or `state.volume_id`, or a volume attached to any listed account Pod. Configuration commands save resolved IDs; keep IDs in those fields when editing the profile manually so the protection applies. These checks do not create a distributed lock against concurrent external changes; RunPod also decides whether deletion is permitted.
+Permanently delete a volume and its data. Confirmation must match the resolved ID, even if selecting by name. A volume selected in `config.volume` can be deleted. Refuse the managed Pod's volume (`state.volume_id`) or a volume attached to any listed account Pod. These checks do not create a distributed lock against concurrent external changes; RunPod also decides whether deletion is permitted.
+
+After deleting the configured volume, its saved reference remains until you run `fastgpu init --volume ID_OR_NAME`. Startup and deployment report that a new volume selection is needed instead of automatically choosing another volume. List existing volumes with `fastgpu volumes list`, or create one with `fastgpu volumes create workspace --size 50` and then run `fastgpu init --volume workspace`.
 
 Use `down` when the intent is to remove only compute. This command is the separate explicit operation for deleting persistent storage.
 
@@ -743,7 +745,7 @@ On shared filesystems, `df` may describe the storage pool rather than your volum
 
 ## Container image
 
-The default published worker image is `felipeoperti/fastgpu-workspace:0.3.0`. The image validated on November 15, 2026 has digest:
+The default worker image reference is `felipeoperti/fastgpu-workspace:latest`; this tag must be published before using it. `init` resets an existing profile to that reference unless `--image` is supplied. The historical `0.3.0` image validated on November 15, 2026 has digest:
 
 ```text
 sha256:71d1d636a162a6c9d9ba02b39f9bdcd768f4cb59549903cc68dea70d46cfe9e7
@@ -784,8 +786,8 @@ Save work on the volume, then explicitly replace compute:
 
 ```sh
 fastgpu down
-fastgpu init --image felipeoperti/fastgpu-workspace:0.3.0
-fastgpu up --small --skip-model
+fastgpu init
+fastgpu up --small
 fastgpu doctor --remote
 ```
 

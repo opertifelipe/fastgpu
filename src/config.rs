@@ -13,7 +13,7 @@ use std::{
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REMOTE_HOME: &str = "/home/gpu";
 pub const WORKSPACE: &str = "/workspace";
-pub const DEFAULT_IMAGE: &str = "felipeoperti/fastgpu-workspace:0.3.0";
+pub const DEFAULT_IMAGE: &str = "felipeoperti/fastgpu-workspace:latest";
 fn zero(n: &i64) -> bool {
     *n == 0
 }

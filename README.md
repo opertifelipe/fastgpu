@@ -50,7 +50,7 @@ Then select your existing storage and inspect the startup plan:
 
 ```sh
 fastgpu volumes list
-fastgpu init --volume ID_OR_NAME --image felipeoperti/fastgpu-workspace:0.3.0
+fastgpu init --volume ID_OR_NAME
 fastgpu up --small --dry-run
 ```
 
@@ -141,7 +141,7 @@ After an uncertain creation, inspect `fastgpu recover` and `fastgpu pods` before
 
 ## Image upgrades
 
-The published Rust image is `felipeoperti/fastgpu-workspace:0.3.0`. An existing profile keeps its saved image until you change it. Save work on persistent storage, run `fastgpu down`, select the matching image with `fastgpu init --image ...`, and create a new Pod. Updating the local binary alone does not update the remote worker.
+The default image reference is `felipeoperti/fastgpu-workspace:latest`. Every `fastgpu init` resets the saved image to `latest` unless you explicitly pass `--image TAG_OR_DIGEST`. Save work on persistent storage, run `fastgpu down`, run `fastgpu init`, and create a new Pod to use the image published under that tag. Updating the local binary alone does not update the remote worker or publish a Docker image.
 
 See [the image reference and validated digest](docs/manual.md#container-image) for reproducible selection and custom builds.
 

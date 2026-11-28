@@ -55,7 +55,9 @@ impl App {
             selector
         };
         if !selector.is_empty() {
-            return resolve_volume(&volumes, selector);
+            return resolve_volume(&volumes, selector).context(
+                "run 'fastgpu init --volume ID_OR_NAME' to select an existing Network Volume (see 'fastgpu volumes list'), or create one with 'fastgpu volumes create workspace --size 50', then run 'fastgpu init --volume workspace'",
+            );
         }
         match volumes.as_slice() {
             [volume] => Ok(volume.clone()),

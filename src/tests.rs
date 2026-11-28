@@ -209,6 +209,29 @@ async fn json_init_separates_messages_and_data_and_refuses_ambiguous_selection()
 }
 
 #[tokio::test]
+async fn init_resets_saved_images_to_latest_unless_explicitly_overridden() {
+    let server = server(|_| ok(volume_list())).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut initial = app(dir.path(), &server);
+    initial.config.image = "example/workspace@sha256:old-image".into();
+    initial.save_config().unwrap();
+    fixture_keys(&initial);
+    for (args, expected) in [
+        (vec!["init"], "felipeoperti/fastgpu-workspace:latest"),
+        (
+            vec!["init", "--image", "example/workspace:custom"],
+            "example/workspace:custom",
+        ),
+        (vec!["init"], "felipeoperti/fastgpu-workspace:latest"),
+    ] {
+        let mut app = app(dir.path(), &server);
+        dispatch(&mut app, &args).await.unwrap();
+        assert_eq!(app.config.image, expected);
+        assert_eq!(App::load(dir.path()).unwrap().config.image, expected);
+    }
+}
+
+#[tokio::test]
 async fn json_startup_plan_is_structured_and_api_errors_keep_their_category() {
     let server = server(|r| match r.path.as_str() {
         "/pods" => ok(json!({"pods":[]})),
@@ -772,23 +795,24 @@ async fn down_rejects_identity_mismatch() {
     );
 }
 #[tokio::test]
-async fn volume_deletion_protects_selection_attachment_and_confirmation() {
-    for mode in ["profile", "state", "attached", "confirmation"] {
-        let server = server(|r| {
+async fn volume_deletion_protects_managed_pods_attachments_and_confirmation() {
+    for mode in ["state", "attached", "confirmation"] {
+        let server = server(move |r| {
             assert_eq!(r.method, "GET");
             if r.path == "/network-volumes" {
                 ok(volume_list())
             } else {
+                assert_eq!(mode, "attached");
+                assert_eq!(r.path, "/pods");
                 ok(json!({"pods":[{"id":"p","mounts":{"network":[{"volumeId":"v"}]}}]}))
             }
         })
         .await;
         let dir = tempfile::tempdir().unwrap();
         let mut app = app(dir.path(), &server);
-        if mode == "profile" {
-            app.config.volume = "v".into();
-        }
+        app.config.volume = "v".into();
         if mode == "state" {
+            app.state.pod_id = "p".into();
             app.state.volume_id = "v".into();
         }
         let confirm = if mode == "confirmation" { "wrong" } else { "v" };
@@ -799,6 +823,56 @@ async fn volume_deletion_protects_selection_attachment_and_confirmation() {
         );
     }
 }
+#[tokio::test]
+async fn deleting_the_configured_volume_requires_init_before_startup() {
+    for has_other in [false, true] {
+        let mut deleted = false;
+        let server = server(move |r| match (r.method.as_str(), r.path.as_str()) {
+            ("GET", "/network-volumes") => {
+                let mut value = if deleted {
+                    json!({"networkVolumes":[]})
+                } else {
+                    volume_list()
+                };
+                if has_other {
+                    value["networkVolumes"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"id":"other","name":"replacement"}));
+                }
+                ok(value)
+            }
+            ("GET", "/pods") => ok(json!({"pods":[]})),
+            ("DELETE", "/network-volumes/v") => {
+                assert!(!deleted);
+                deleted = true;
+                response(204, Value::Null)
+            }
+            _ => panic!("unexpected {} {}", r.method, r.path),
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path(), &server);
+        app.config.volume = "v".into();
+        app.save_config().unwrap();
+        fixture_keys(&app);
+        dispatch(&mut app, &["volumes", "delete", "v", "--confirm", "v"])
+            .await
+            .unwrap();
+        for args in [vec!["up"], vec!["deploy", MODEL_ALIAS], vec!["init"]] {
+            let error = dispatch(&mut app, &args).await.unwrap_err().to_string();
+            assert!(error.contains("fastgpu init --volume"), "{error}");
+            assert!(error.contains("fastgpu volumes create"), "{error}");
+        }
+        if has_other {
+            dispatch(&mut app, &["init", "--volume", "other"])
+                .await
+                .unwrap();
+            assert_eq!(App::load(dir.path()).unwrap().config.volume, "other");
+        }
+    }
+}
+
 #[tokio::test]
 async fn empty_volume_list_explains_creation_even_with_a_saved_selection() {
     let server = server(|_| ok(json!({"networkVolumes":[]}))).await;

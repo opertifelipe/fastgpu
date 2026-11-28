@@ -1,6 +1,6 @@
 use crate::{
     api::{Volume, escape, resolve_volume},
-    config::{App, State, WORKSPACE, print_json},
+    config::{App, DEFAULT_IMAGE, State, WORKSPACE, print_json},
     engines::{
         default_model_name, model_path, ready_model, validate_deployment, worker_deploy,
         worker_ready,
@@ -56,11 +56,12 @@ pub enum Commands {
     /// Generate an Ed25519 key if the selected key does not exist. Requires RunPod
     /// credentials, but does not create a Pod or a volume. Image changes apply to
     /// newly created Pods; the image must contain the same fastgpu version as the client.
+    /// Reset the image to latest on every init unless --image overrides it.
     ///
-    /// Example: fastgpu init --volume VOLUME_ID --image YOUR_ACCOUNT/fastgpu-workspace:0.3.0
+    /// Example: fastgpu init --volume VOLUME_ID
     Init {
-        #[arg(long, help = "Container image tag or digest for new Pods")]
-        image: Option<String>,
+        #[arg(long, default_value = DEFAULT_IMAGE, help = "Container image tag or digest for new Pods")]
+        image: String,
         #[arg(
             long,
             help = "Local private SSH key path; its .pub file must also exist"
@@ -305,7 +306,7 @@ pub enum Commands {
     /// List account volumes by default, or inspect, select, create, rename, enlarge,
     /// or delete one with a subcommand. Volumes survive Pod deletion and incur
     /// storage charges independently. Mutations are explicit; delete requires an
-    /// exact ID confirmation and refuses selected or attached volumes. The singular
+    /// exact ID confirmation and refuses volumes associated with Pods. The singular
     /// alias volume accepts the same commands.
     #[command(alias = "volume")]
     Volumes {
@@ -555,12 +556,13 @@ pub enum VolumeCommand {
         /// New total capacity in GB, not the amount to add
         gb: i64,
     },
-    /// Delete an unprotected volume with ID confirmation
+    /// Delete a volume with ID confirmation
     ///
     /// Permanently delete a Network Volume and its files through RunPod. Requires
     /// --confirm with the exact volume ID, even when selecting by name. Refuse
-    /// the configured volume, the managed Pod's volume, and any volume attached
-    /// to an account Pod. Use down to delete only compute while retaining data.
+    /// the managed Pod's volume and any volume attached to an account Pod.
+    /// A volume selected only in the profile can be deleted; run init afterward
+    /// to select another volume. Use down to delete only compute and retain data.
     Delete {
         #[arg(value_name = "ID_OR_NAME")]
         selector: String,
@@ -648,9 +650,7 @@ impl App {
                 registry,
                 volume,
             } => {
-                if let Some(v) = image {
-                    self.config.image = v;
-                }
+                self.config.image = image;
                 if let Some(v) = ssh_key {
                     self.config.ssh_key = v;
                 }
@@ -1148,8 +1148,8 @@ impl App {
                 if confirm != volume.id {
                     bail!("irreversible operation: specify --confirm {}", volume.id);
                 }
-                if volume.id == self.config.volume || volume.id == self.state.volume_id {
-                    bail!("protected volume: selected by the profile or managed Pod");
+                if volume.id == self.state.volume_id {
+                    bail!("protected volume: selected by the managed Pod; run fastgpu down first");
                 }
                 for pod in api.pods().await? {
                     if mounted(&pod, &volume.id) {
@@ -1157,6 +1157,11 @@ impl App {
                     }
                 }
                 api.request(Method::DELETE, &path, None).await?;
+                if volume.id == self.config.volume {
+                    crate::output::outputln!(
+                        "Selected volume deleted. Run 'fastgpu init --volume ID_OR_NAME' to select another volume, or create one with 'fastgpu volumes create workspace --size 50', then run 'fastgpu init --volume workspace'."
+                    );
+                }
                 return Ok(());
             }
             _ => unreachable!(),
