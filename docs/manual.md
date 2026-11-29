@@ -782,6 +782,10 @@ Supervisor starts SSH automatically. Inference starts through `deploy`, includin
 
 ### Upgrading the image
 
+VS Code Server and remote extensions use local disk at `/var/lib/fastgpu/vscode-server`, exposed through the persistent home's `.vscode-server` symlink. Its `data` directory remains on the volume at `/workspace/.gpu/vscode/data`, preserving user settings and extension state. Startup migrates an existing installation without deleting its original directory, which is retained under `/workspace/.gpu/vscode/legacy-*/server`. A custom `.vscode-server` symlink is left unchanged and requires manual migration before this setup can start.
+
+The `vscode-backup` service checkpoints server and extension files to `/workspace/.gpu/vscode/server.tar` every 60 seconds when they change, and on graceful shutdown. Archives are replaced only after a complete successful write. A new Pod restores the archive to local disk before SSH becomes available. `stop` and `down` request a final checkpoint when SSH is reachable, with a 90-second limit; failure warns and still allows compute to stop. Abrupt termination may require reinstalling extensions added after the last successful checkpoint. Settings stay on the live volume independently of these archives. Use `fastgpu shell fastgpu-vscode backup` for an explicit checkpoint.
+
 Save work on the volume, then explicitly replace compute:
 
 ```sh

@@ -1453,6 +1453,39 @@ async fn startup_resumes_and_reuses_selected_pod_without_preparing_models() {
     }
 }
 #[tokio::test]
+async fn stop_and_down_checkpoint_vscode_before_releasing_compute() {
+    for command in ["stop", "down"] {
+        let dir = tempfile::tempdir().unwrap();
+        selected_fixture(dir.path());
+        stub_program(
+            dir.path(),
+            "ssh",
+            "printf '%s\\n' \"$@\" >> \"$FASTGPU_TEST_CAPTURE\"",
+        );
+        let captured = dir.path().join("arguments");
+        let mut deleted = false;
+        let server = server(move |r| match (r.method.as_str(), r.path.as_str()) {
+            ("GET", "/pods/p") if deleted => response(404, Value::Null),
+            ("GET", "/pods/p") => ok(running_pod()),
+            ("POST", "/pods/p/action") | ("DELETE", "/pods/p") => {
+                assert!(
+                    fs::read_to_string(&captured)
+                        .unwrap()
+                        .contains("fastgpu-vscode")
+                );
+                deleted = true;
+                response(204, Value::Null)
+            }
+            ("GET", "/network-volumes/v") => ok(json!({"id":"v"})),
+            _ => panic!("unexpected {} {}", r.method, r.path),
+        })
+        .await;
+        let output = fixture_cli(dir.path(), &server, &[command]).await;
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
+#[tokio::test]
 async fn code_opens_home_or_project_preserving_ssh_config() {
     let server = server(|r| {
         assert_eq!(r.path, "/pods/p");

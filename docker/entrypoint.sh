@@ -15,7 +15,7 @@ elif [[ -n "$(ls -A "$state")" ]]; then
 else
     printf '1\n' > "$state/format"
 fi
-for dir in "$state" "$state/home" "$state/models" "$state/logs" "$state/ollama"; do
+for dir in "$state" "$state/home" "$state/models" "$state/logs" "$state/ollama" "$state/vscode"; do
     mkdir -p "$dir"
     # Some RunPod Network Volumes remap UID/GID and reject chown.
     if ! chown gpu:gpu "$dir" 2>/dev/null; then
@@ -28,6 +28,8 @@ flock -n 9 || { echo 'Another fastgpu environment is already using this volume' 
 [[ ! -e /home/gpu || -L /home/gpu ]] || { echo '/home/gpu must be a symlink' >&2; exit 1; }
 ln -sfn "$state/home" /home/gpu
 runuser -u gpu -- mkdir -p /home/gpu/.cache
+install -d -o gpu -g gpu -m 700 /var/lib/fastgpu
+runuser -u gpu -- /usr/local/bin/fastgpu-vscode init
 # SSH authorized keys stay on the local disk, which enforces POSIX permissions.
 install -d -m 755 /etc/ssh/authorized_keys
 printf '%s\n' "$PUBLIC_KEY" > /etc/ssh/authorized_keys/gpu

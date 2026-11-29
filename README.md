@@ -88,6 +88,10 @@ The Network Volume is mounted at `/workspace`. The remote home `/home/gpu` point
 | Hugging Face, PyTorch, and uv caches | `/home/gpu/.cache` |
 | Ollama store | `/workspace/.gpu/ollama/models` |
 | Inference logs and manifest | `/workspace/.gpu/logs`, `/workspace/.gpu/deployment.json` |
+| VS Code Server and remote extensions | `/var/lib/fastgpu/vscode-server` on the Pod's local disk |
+| VS Code user data and server/extensions checkpoint | `/workspace/.gpu/vscode/data`, `/workspace/.gpu/vscode/server.tar` |
+
+The image links `~/.vscode-server` to local storage for faster server and extension file access. User settings stay on the Network Volume. Existing installations are migrated automatically on startup, with the original directory preserved under `/workspace/.gpu/vscode/legacy-*/server`. Server and extension files are restored from the checkpoint on a new Pod. A background service updates the archive every 60 seconds when files change; `stop` and `down` also request a checkpoint while SSH is reachable. Abrupt termination can require reinstalling extensions added since the last successful checkpoint. To save one explicitly, run `fastgpu shell fastgpu-vscode backup`.
 
 ```sh
 fastgpu shell mkdir -p projects/experiment

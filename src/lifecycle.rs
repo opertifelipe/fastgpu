@@ -292,6 +292,7 @@ impl App {
         {
             bail!("termination refused: Pod identity/storage does not match the managed state");
         }
+        self.backup_vscode(&pod).await;
         self.close_tunnel(&pod).await;
         eprintln!(
             "Terminating Pod {}; Network Volume {} retained",

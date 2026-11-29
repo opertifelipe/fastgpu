@@ -59,6 +59,24 @@ pub fn transfer_path(s: &str) -> Result<String> {
     remote_path(s)
 }
 impl App {
+    pub async fn backup_vscode(&self, pod: &Pod) {
+        if pod.status != "RUNNING" || pod.ssh.direct.is_none() {
+            return;
+        }
+        let command = self.remote_output(
+            pod,
+            &["bash", "-lc", "if [ -x /usr/local/bin/fastgpu-vscode ]; then /usr/local/bin/fastgpu-vscode backup; fi"],
+        );
+        if !matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(90), command).await,
+            Ok(Ok(_))
+        ) {
+            eprintln!(
+                "Warning: could not checkpoint VS Code; recent extension installations may need reinstalling on the next Pod. User settings remain on the volume."
+            );
+        }
+    }
+
     pub async fn check_worker(&self, pod: &Pod) -> Result<()> {
         let version = self.remote_output(pod, &["fastgpu", "--version"]).await?;
         if version.trim() != format!("fastgpu version {VERSION}") {

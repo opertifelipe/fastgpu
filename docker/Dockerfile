@@ -24,7 +24,8 @@ RUN groupadd --gid 2000 gpu && useradd --uid 2000 --gid 2000 --home-dir /home/gp
     && passwd -d gpu && mkdir -p /run/sshd /etc/supervisor /opt/gpu
 COPY docker/supervisord.conf /etc/supervisor/supervisord.conf
 COPY docker/entrypoint.sh /usr/local/bin/fastgpu-entrypoint
-RUN chmod 755 /usr/local/bin/fastgpu-entrypoint
+COPY docker/vscode.py /usr/local/bin/fastgpu-vscode
+RUN chmod 755 /usr/local/bin/fastgpu-entrypoint /usr/local/bin/fastgpu-vscode
 ENV VLLM_USE_FLASHINFER_SAMPLER=0 \
     HF_HOME=/home/gpu/.cache/huggingface \
     TORCH_HOME=/home/gpu/.cache/torch \

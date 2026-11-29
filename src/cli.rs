@@ -720,6 +720,7 @@ impl App {
                 if !self.state.managed {
                     bail!("Pod is not managed");
                 }
+                self.backup_vscode(&pod).await;
                 self.close_tunnel(&pod).await;
                 api.action(&pod.id, "stop").await?;
                 self.save_state()
