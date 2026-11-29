@@ -32,7 +32,16 @@ make install
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The native executable goes to `~/.local/bin/fastgpu` and needs no Node runtime. You can also build a local npm archive with `make npm-package` and install the resulting `.tgz` from `dist/`.
+The native executable goes to `~/.local/bin/fastgpu` and needs no Node runtime.
+
+To build and install the npm package locally, run from the repository root:
+
+```sh
+make npm-package
+npm install -g ./dist/fastgpu-0.4.4.tgz
+```
+
+Repeat these commands after local changes to update your installation without publishing to npm or increasing the package version. If the package version changes, use the `.tgz` filename printed by `make npm-package`.
 
 If you have both installations, `command -v fastgpu` shows which one your shell runs. Running `fastgpu` without arguments prints the logo and help; it does not start compute. See [installation details](docs/manual.md#installation).
 
@@ -145,6 +154,17 @@ The default image reference is `felipeoperti/fastgpu-workspace:latest`. Every `f
 
 See [the image reference and validated digest](docs/manual.md#container-image) for reproducible selection and custom builds.
 
+To build, test, and publish the current Docker image manually:
+
+```sh
+make image
+make test-image
+docker login
+docker push felipeoperti/fastgpu-workspace:latest
+```
+
+`make image` defaults to `latest`; override `IMAGE` to use another tag. `make test-image` checks the worker version and starts the container with a temporary volume, without a GPU or RunPod resources. Publishing this image is separate from installing the client locally.
+
 ## Automation and AI agents
 
 Use the global `--json` flag for a single result envelope on stdout, including failures. Structured results are in `data`; command text and remote stdout are in `output`. Errors include a stable `error.code` and the process `error.exit_code`. JSON mode never prompts and requires an explicit command for `shell`.
@@ -177,11 +197,11 @@ make test-npm
 
 ## npm releases
 
-Every push to `main` runs [Publish npm](https://github.com/opertifelipe/fastgpu/blob/main/.github/workflows/publish-npm.yml): Rust checks, a Debian Bookworm build, npm installation tests, and publication with provenance through npm trusted publishing. Runs are queued; each new source commit receives a new npm version. Re-running the latest published commit skips publication.
+Every push to `main` runs [Publish npm and Docker](https://github.com/opertifelipe/fastgpu/blob/main/.github/workflows/publish-npm.yml): Rust checks, a Debian Bookworm CLI build, npm installation tests, and a full workspace image build and startup test. The workflow publishes the Docker image as `latest` and `sha-COMMIT` and checks public registry access before publishing npm with provenance. An image failure stops the npm release. Runs are queued; each new source commit receives a new npm version. Re-running the latest published commit skips publication.
 
 When installed through npm, `fastgpu --version` (or `-V`) reports the installed npm package version. The internal CLI/worker version is recorded in `package.json` under `fastgpu.cliVersion`. Packaging updates keep the existing worker compatible. Changes requiring a new worker must explicitly update Cargo, `fastgpu.cliVersion`, and the Docker image together. The package includes the matching project sources, lockfile, build scripts, and license.
 
-The npm trusted publisher must authorize GitHub repository `opertifelipe/fastgpu`, workflow `publish-npm.yml`, with direct publishing enabled and no environment name. No npm token is stored in GitHub. See the [release workflow guide](docs/how-to.md#31-publishing-a-public-release).
+The npm trusted publisher must authorize GitHub repository `opertifelipe/fastgpu`, workflow `publish-npm.yml`, with direct publishing enabled and no environment name. No npm token is stored in GitHub. Docker publication requires the `DOCKERHUB_TOKEN` repository secret containing a Docker Hub access token with read/write permission for the image owner, `felipeoperti`. See the [release workflow guide](docs/how-to.md#31-publishing-a-public-release).
 
 ## Uninstall
 

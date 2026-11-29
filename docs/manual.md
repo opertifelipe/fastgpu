@@ -745,7 +745,7 @@ On shared filesystems, `df` may describe the storage pool rather than your volum
 
 ## Container image
 
-The default worker image reference is `felipeoperti/fastgpu-workspace:latest`; this tag must be published before using it. `init` resets an existing profile to that reference unless `--image` is supplied. The historical `0.3.0` image validated on November 15, 2026 has digest:
+The default worker image reference is `felipeoperti/fastgpu-workspace:latest`. The release workflow builds and tests the complete image, publishes `latest` and `sha-COMMIT` tags, and verifies public registry access before publishing npm. `init` resets an existing profile to `latest` unless `--image` is supplied. Existing Pods keep their image. The historical `0.3.0` image validated on November 15, 2026 has digest:
 
 ```text
 sha256:71d1d636a162a6c9d9ba02b39f9bdcd768f4cb59549903cc68dea70d46cfe9e7
@@ -796,12 +796,13 @@ Only run `down` when a managed Pod is selected. Updating the local CLI or saving
 To build and publish your own image, choose a registry you control:
 
 ```sh
-make image IMAGE=YOUR_ACCOUNT/fastgpu-workspace:0.3.0
+make image IMAGE=YOUR_ACCOUNT/fastgpu-workspace:latest
+make test-image IMAGE=YOUR_ACCOUNT/fastgpu-workspace:latest
 docker login
-docker push YOUR_ACCOUNT/fastgpu-workspace:0.3.0
+docker push YOUR_ACCOUNT/fastgpu-workspace:latest
 ```
 
-Publication is an explicit external operation. A local image build is not automatically available to RunPod. Private images require a registry credential configured in RunPod and its ID saved with `init --registry`. Match the worker version to the local client and record the published digest. Public npm publication is a separate workflow described in [the course](how-to.md#31-publishing-a-public-release).
+Publication is an explicit external operation. A local image build is not automatically available to RunPod. `make image` defaults to `felipeoperti/fastgpu-workspace:latest`; `make test-image` checks the worker version and startup with an isolated temporary Docker volume, including the absence of automatically created project, dataset, and checkpoint directories. Private images require a registry credential configured in RunPod and its ID saved with `init --registry`. Match the worker version to the local client and record the published digest. Automatic Docker and npm publication share the workflow described in [the course](how-to.md#31-publishing-a-public-release).
 
 ## Internal worker commands
 

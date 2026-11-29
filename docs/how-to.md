@@ -818,7 +818,7 @@ For broader native distribution, one possible future design is a small platform-
 
 ### Automatic releases
 
-[Publish npm](https://github.com/opertifelipe/fastgpu/blob/main/.github/workflows/publish-npm.yml) runs on every push to `main` and can also be started manually. It uses GitHub-hosted runners and npm OIDC trusted publishing, with `contents: read` and `id-token: write` permissions. No long-lived npm credential is needed in GitHub.
+[Publish npm and Docker](https://github.com/opertifelipe/fastgpu/blob/main/.github/workflows/publish-npm.yml) runs on every push to `main` and can also be started manually. It uses GitHub-hosted runners and npm OIDC trusted publishing, with `contents: read` and `id-token: write` permissions. No long-lived npm credential is needed in GitHub. Add a `DOCKERHUB_TOKEN` repository secret with a Docker Hub personal access token for `felipeoperti` that permits image pushes; see [Docker's access token documentation](https://docs.docker.com/security/access-tokens/personal-access-tokens/). Credentials are passed to `docker login` through stdin, never committed or printed.
 
 In the npm package settings, authorize the following trusted publisher:
 
@@ -831,13 +831,13 @@ In the npm package settings, authorize the following trusted publisher:
 
 The workflow queues releases, reads the latest npm version, and selects the greater of the source manifest version and the next published patch version. Registry failures stop the release. If the latest publication already records the same source commit, a retry skips publication. The selected version is written only in the workflow checkout, without a generated commit or push loop.
 
-Each release runs Rust formatting, tests, and Clippy; builds the CLI using the Dockerfile's Debian Bookworm stage with path remapping; runs the npm installation/launcher tests; and publishes the checked archive with provenance. It keeps the release queue occupied until npm exposes the new version as `latest`, avoiding duplicate version selection while npm processes an upload. `fastgpu.commit` in the published metadata identifies the source commit. The archive also carries the matching project sources, Cargo lockfile, build scripts, and GPL license.
+Each release runs Rust formatting, tests, and Clippy; builds the CLI using the Dockerfile's Debian Bookworm stage with path remapping; and runs the npm installation/launcher tests. It then builds the full GPU workspace image, runs `make test-image` without a GPU or RunPod resources, and publishes `felipeoperti/fastgpu-workspace:latest` and `sha-COMMIT`. Public image access must succeed before the checked npm archive is published with provenance. An image failure stops npm publication. The workflow frees unused runner SDKs for the large image and imports the previous image's inline build cache when available. It keeps the release queue occupied until npm exposes the new version as `latest`, avoiding duplicate version selection while npm processes an upload. `fastgpu.commit` in the published metadata and the image's revision label identify the source commit. The archive also carries the matching project sources, Cargo lockfile, build scripts, and GPL license.
 
 ### CLI and image compatibility
 
 The npm distribution version is independent of `fastgpu.cliVersion`. The npm launcher reports the installed package version for a standalone `--version` or `-V` argument; all other arguments are passed to the native executable. The packaging hook compares `fastgpu.cliVersion` with Cargo and the native executable. The native executable retains its CLI/worker version so packaging-only releases remain compatible with the existing worker image.
 
-When worker behavior or its protocol requires a new CLI version, update Cargo.toml, the root Cargo.lock entry, `fastgpu.cliVersion`, the default Docker image/tag/label, version fixtures, and documentation together. Build, validate, and publish the corresponding GPU image before distributing a client that requires it. The npm workflow builds only the CLI stage; it does not publish or replace GPU images or running Pods.
+When worker behavior or its protocol requires a new CLI version, update Cargo.toml, the root Cargo.lock entry, `fastgpu.cliVersion`, the Docker image label, version fixtures, and documentation together. The release workflow builds, validates, and publishes the corresponding GPU image before distributing the npm client. The default image reference remains `latest`; publication does not replace running Pods.
 
 ### Manual publication
 

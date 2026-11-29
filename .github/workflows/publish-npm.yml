@@ -1,4 +1,4 @@
-name: Publish npm
+name: Publish npm and Docker
 
 on:
   push:
@@ -13,11 +13,14 @@ concurrency:
   group: publish-npm
   queue: max
 
+env:
+  WORKSPACE_IMAGE: felipeoperti/fastgpu-workspace
+
 jobs:
   publish:
     if: github.repository == 'opertifelipe/fastgpu' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -56,6 +59,13 @@ jobs:
             console.log(`Preparing ${pkg.name}@${pkg.version}`);
           }
           JS
+      - name: Sign in to Docker Hub
+        if: steps.release.outputs.publish == 'true'
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          test -n "$DOCKERHUB_TOKEN" || { echo 'Configure the DOCKERHUB_TOKEN repository secret before releasing'; exit 1; }
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login --username felipeoperti --password-stdin
       - name: Check Rust
         if: steps.release.outputs.publish == 'true'
         run: |
@@ -78,6 +88,31 @@ jobs:
         run: |
           make test-npm
           make npm-package
+      - name: Free disk space for the workspace image
+        if: steps.release.outputs.publish == 'true'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          rm -rf target
+          df -h /
+      - name: Build and test the workspace image
+        if: steps.release.outputs.publish == 'true'
+        run: |
+          workspace_cache=()
+          if docker manifest inspect "$WORKSPACE_IMAGE:latest" >/dev/null 2>&1; then
+            workspace_cache=(--cache-from "$WORKSPACE_IMAGE:latest")
+          fi
+          docker build "${workspace_cache[@]}" --build-arg BUILDKIT_INLINE_CACHE=1 \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -f docker/Dockerfile -t "$WORKSPACE_IMAGE:sha-$GITHUB_SHA" -t "$WORKSPACE_IMAGE:latest" .
+          make test-image IMAGE="$WORKSPACE_IMAGE:sha-$GITHUB_SHA"
+      - name: Publish the verified workspace image
+        if: steps.release.outputs.publish == 'true'
+        run: |
+          docker push "$WORKSPACE_IMAGE:sha-$GITHUB_SHA"
+          docker push "$WORKSPACE_IMAGE:latest"
+          verification_config=$(mktemp -d)
+          trap 'rm -rf "$verification_config"' EXIT
+          docker --config "$verification_config" manifest inspect "$WORKSPACE_IMAGE:latest" >/dev/null
       - name: Publish the verified archive
         if: steps.release.outputs.publish == 'true'
         run: npm publish ./dist/*.tgz --access public --provenance
