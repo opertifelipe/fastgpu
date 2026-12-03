@@ -21,7 +21,10 @@ COPY docker/install.d /opt/gpu/install.d
 RUN for script in /opt/gpu/install.d/*.sh; do bash "$script"; done
 COPY --from=cli /fastgpu /usr/local/bin/fastgpu
 RUN groupadd --gid 2000 gpu && useradd --uid 2000 --gid 2000 --home-dir /home/gpu --shell /bin/bash gpu \
-    && passwd -d gpu && mkdir -p /run/sshd /etc/supervisor /opt/gpu
+    && passwd -d gpu && mkdir -p /run/sshd /etc/supervisor /opt/gpu \
+    && printf '%s\n' 'gpu ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/gpu \
+    && chmod 0440 /etc/sudoers.d/gpu \
+    && visudo -c
 COPY docker/supervisord.conf /etc/supervisor/supervisord.conf
 COPY docker/entrypoint.sh /usr/local/bin/fastgpu-entrypoint
 COPY docker/vscode.py /usr/local/bin/fastgpu-vscode

@@ -46,6 +46,7 @@ docker exec "$container" bash -ec '
     command -v sshd >/dev/null
 '
 docker exec --user gpu "$container" bash -ec '
+    test "$(sudo -n id -u)" = 0
     mkdir -p /home/gpu/.vscode-server/extensions/smoke-test /home/gpu/.vscode-server/data/User
     printf extension > /home/gpu/.vscode-server/extensions/smoke-test/asset
     printf settings > /home/gpu/.vscode-server/data/User/settings.json
