@@ -466,12 +466,12 @@ pub enum ModelCommand {
     /// credentials or a Pod. Use an alias with model pull or deploy to download
     /// it onto the Network Volume.
     Available,
-    /// Download and verify a preset: nanbeige4.3-33b, qwen3.8-27b
+    /// Download and verify a preset: nanbeige4.3-33b, qwen3.8-27b, qwen4-35b-a3b
     ///
     /// Download the pinned GGUF directly onto the selected Pod's Network Volume
     /// at /workspace/.gpu/models. Resume partial downloads and verify file size
     /// and SHA-256 before use. Reuse an already verified file. Defaults to Qwen
-    /// (about 16.5 GB); Nanbeige uses about 20.8 GB. Requires a matching worker and
+    /// (about 16.5 GB); Qwen4 uses about 32.9 GB. Requires a matching worker and
     /// enough free volume space. Does not start a Pod or inference, and does not
     /// download to this computer (use fastgpu pull for that).
     Pull {
@@ -818,7 +818,14 @@ impl App {
                     ModelCommand::Available => {
                         return print_json(&preset_aliases().map(|alias| {
                             let model = preset(alias).unwrap();
-                            json!({"model":alias,"file":model.file,"size_bytes":model.size})
+                            json!({
+                                "model":alias,
+                                "file":model.files[0].file,
+                                "size_bytes":model.size(),
+                                "files":model.files.iter().map(|file| {
+                                    json!({"file":file.file,"size_bytes":file.size})
+                                }).collect::<Vec<_>>()
+                            })
                         }));
                     }
                     ModelCommand::Pull { model } => {

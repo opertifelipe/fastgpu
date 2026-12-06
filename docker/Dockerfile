@@ -37,6 +37,6 @@ ENV VLLM_USE_FLASHINFER_SAMPLER=0 \
     OLLAMA_MODELS=/workspace/.gpu/ollama/models
 LABEL org.opencontainers.image.title="fastgpu-workspace" \
       org.opencontainers.image.source="https://github.com/opertifelipe/fastgpu" \
-      org.opencontainers.image.version="0.3.0"
+      org.opencontainers.image.version="0.3.1"
 EXPOSE 22
 ENTRYPOINT ["/usr/local/bin/fastgpu-entrypoint"]

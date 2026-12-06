@@ -1,6 +1,6 @@
 # fastgpu CLI reference
 
-This manual describes the client features distributed in **npm 0.4.4**, compatible with the **0.3.0 worker**, and the commands implemented in [src/cli.rs](../src/cli.rs). Commands run on your local computer unless marked as container internals. Names such as `POD_ID`, `ID_OR_NAME`, and `DATA_CENTER_ID` are placeholders to replace.
+This manual describes the client features distributed in **npm 0.4.8**, compatible with the **0.3.1 worker**, and the commands implemented in [src/cli.rs](../src/cli.rs). Commands run on your local computer unless marked as container internals. Names such as `POD_ID`, `ID_OR_NAME`, and `DATA_CENTER_ID` are placeholders to replace.
 
 For a short introduction, use the [README](../README.md). For Rust lessons, implementation details, SSH internals, and public npm distribution, use [the development course](how-to.md).
 
@@ -54,7 +54,7 @@ Install the public `fastgpu` package with `npm install -g fastgpu`; update it wi
 
 ```sh
 make npm-package
-npm install -g ./dist/fastgpu-0.4.4.tgz
+npm install -g ./dist/fastgpu-0.4.8.tgz
 command -v fastgpu
 fastgpu --version
 ```
@@ -257,7 +257,7 @@ fastgpu model list --help
 fastgpu --version
 ```
 
-No arguments shows the root help and ASCII logo, just like requesting root help. It does not load the profile or contact RunPod. `--help` shows detailed command descriptions; `-h` is the compact form. For npm installations, `--version` (or `-V`) prints the installed npm package version. The standalone native executable reports its CLI/worker version (`0.3.0`). Help/version work without credentials, including when the profile JSON is malformed.
+No arguments shows the root help and ASCII logo, just like requesting root help. It does not load the profile or contact RunPod. `--help` shows detailed command descriptions; `-h` is the compact form. For npm installations, `--version` (or `-V`) prints the installed npm package version. The standalone native executable reports its CLI/worker version (`0.3.1`). Help/version work without credentials, including when the profile JSON is malformed.
 
 ### fastgpu init
 
@@ -470,7 +470,7 @@ With no subcommand, show model help. `model available` reads the built-in catalo
 fastgpu model available
 ```
 
-List all presets supported by `model pull` and `deploy`, with each model alias, GGUF filename, and size in bytes. Runs locally without credentials, a Pod, or a download. Results are JSON; `--json` puts the catalog in the result envelope's `data` field. Use `model list` to inspect files already installed on the volume.
+List all presets supported by `model pull` and `deploy`, with each model alias, entry-point GGUF filename, total size in bytes, and a `files` array containing each part's filename and size. Runs locally without credentials, a Pod, or a download. Results are JSON; `--json` puts the catalog in the result envelope's `data` field. Use `model list` to inspect files already installed on the volume.
 
 ### fastgpu model pull
 
@@ -478,14 +478,17 @@ List all presets supported by `model pull` and `deploy`, with each model alias, 
 fastgpu model pull [MODEL]
 ```
 
-Download and verify a supported preset into `/workspace/.gpu/models`. Default: `qwen3.8-27b`. Other supported preset: `nanbeige4.3-33b`. This is a remote model download, unlike top-level `pull`, which copies files to your computer.
+Download and verify a supported preset into `/workspace/.gpu/models`. Default: `qwen3.8-27b`. This is a remote model download, unlike top-level `pull`, which copies files to your computer.
 
 | Preset | GGUF filename | Bytes |
 | --- | --- | ---: |
 | `qwen3.8-27b` | `Qwen3.8-27B-UD-Q4_K_M.gguf` | 16,464,440,224 |
 | `nanbeige4.3-33b` | `Nanbeige_Nanbeige4.3-33B-Q4_K_M.gguf` | 20,788,825,216 |
+| `qwen4-35b-a3b` | `Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf` (three parts) | 32,897,838,496 total |
 
-The repository, pinned revision, and expected SHA-256 are defined in [src/models.rs](../src/models.rs). Downloads resume through HTTP Range into `.partial` files. Size and checksum must match before the final rename. A complete verified file is reused. Downloading requires the remaining model bytes plus approximately 1 GiB of free volume space. A per-directory lock prevents concurrent managed downloads.
+The repository, pinned revision, and expected SHA-256 for every part are defined in [src/models.rs](../src/models.rs). Downloads resume through HTTP Range into `.partial` files. Each part's size and checksum must match before its final rename. Complete verified parts are reused. Each part requires its remaining bytes plus approximately 1 GiB of free volume space. A per-directory lock prevents concurrent managed downloads.
+
+Qwen4 uses the [ggml-org Q4_K_M GGUF](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF) and requires llama.cpp b12969 or newer. Rebuild the workspace image to include the updated engine and worker; an existing Pod keeps its installed image. Start with `fastgpu deploy qwen4-35b-a3b --context 16384`. This preset has not yet been validated on a live GPU; download size does not determine VRAM usage.
 
 Verification metadata caches size, modification time, and expected hash. This assumes trusted processes on the volume. A checksum error on an existing file does not silently overwrite it; inspect or move that file before retrying.
 
@@ -495,7 +498,7 @@ Verification metadata caches size, modification time, and expected hash. This as
 fastgpu model list [DIRECTORY]
 ```
 
-Recursively list complete `.gguf` files from `/workspace/.gpu/models` by default. Accept another persistent directory, such as `vol:models` or `/workspace/models`. Print a deploy alias for managed preset files, or a shell-quoted path for custom files, with size in decimal GB. Skip symlinks and non-GGUF/partial files. The directory must exist. Listing is not a checksum verification or a downloadable-model catalog.
+Recursively list complete `.gguf` files from `/workspace/.gpu/models` by default. Accept another persistent directory, such as `vol:models` or `/workspace/models`. Print a deploy alias for managed preset files, or a shell-quoted path for custom files, with size in decimal GB. Managed split presets appear once with their combined size, only when all parts are present as regular files. Skip symlinks and non-GGUF/partial files. The directory must exist. Listing is not a checksum verification or a downloadable-model catalog. Deploy custom split GGUFs using their `-00001-of-xxxxx.gguf` path; every part is fingerprinted before serving.
 
 ### fastgpu deploy
 
@@ -761,7 +764,7 @@ The local help-banner change and `balance` command followed this image's publica
 
 ### Components and extension points
 
-The Dockerfile uses a Rust 1.91.1 Bookworm builder and an Ubuntu 24.04 CUDA 13.0.2 runtime image. The source pins uv 0.13.6, vLLM 0.33.0, llama.cpp b12034, Ollama 0.40.13, GitHub CLI 2.103.3, and Codex CLI 0.166.0. These are repository pins, not claims about the latest upstream versions. Python 3.12, SSH, rsync, tmux, and build tools are also included.
+The Dockerfile uses a Rust 1.91.1 Bookworm builder and an Ubuntu 24.04 CUDA 13.0.2 runtime image. The source pins uv 0.13.6, vLLM 0.33.0, llama.cpp b12969, Ollama 0.40.13, GitHub CLI 2.103.3, and Codex CLI 0.166.0. These are repository pins, not claims about the latest upstream versions. Python 3.12, SSH, rsync, tmux, and build tools are also included.
 
 | File | What to customize |
 | --- | --- |

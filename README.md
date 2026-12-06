@@ -38,7 +38,7 @@ To build and install the npm package locally, run from the repository root:
 
 ```sh
 make npm-package
-npm install -g ./dist/fastgpu-0.4.4.tgz
+npm install -g ./dist/fastgpu-0.4.8.tgz
 ```
 
 Repeat these commands after local changes to update your installation without publishing to npm or increasing the package version. If the package version changes, use the `.tgz` filename printed by `make npm-package`.
@@ -118,6 +118,16 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 `deploy` creates a `small` Pod if none is selected, prepares the model, starts inference, waits for readiness, and opens the tunnel. The explicit context above matches the live Qwen validation; the profile default is 131,072 tokens, which is not a guarantee that every model fits every eligible GPU.
 
+Qwen4-35B-A3B is also available as a Q4_K_M preset for llama.cpp:
+
+```sh
+fastgpu deploy qwen4-35b-a3b --context 16384
+```
+
+This preset downloads and verifies three GGUF parts (about 32.9 GB total). It requires a workspace image rebuilt with llama.cpp b12969 or newer; existing Pods keep their installed image. GPU memory and performance at this context have not been validated yet.
+
+This release uses worker 0.3.1. Replace older Pods using the image upgrade procedure below before deploying models with the updated client.
+
 To serve your own files, copy them to the volume first:
 
 ```sh
@@ -129,7 +139,7 @@ fastgpu deploy home:checkpoints/experiment --engine vllm --name my-model --conte
 
 llama.cpp requires GGUF. vLLM also supports compatible checkpoints and Hugging Face IDs; Ollama imports compatible models into its own persistent store. Engine compatibility and VRAM requirements vary. Only one managed inference service runs at a time; changing the model or engine replaces it.
 
-`fastgpu model available` lists downloadable presets with their filenames and sizes, without needing a Pod or RunPod credentials. `fastgpu model list` lists installed GGUFs and their deploy targets. `fastgpu model pull nanbeige4.3-33b` downloads the second preset without starting inference. See [model management and deployment](docs/manual.md#models-and-inference) for every option, tokenizer requirements, Modelfiles, and model verification.
+`fastgpu model available` lists downloadable presets with their filenames and sizes, without needing a Pod or RunPod credentials. `fastgpu model list` lists installed GGUFs and their deploy targets. `fastgpu model pull qwen4-35b-a3b` downloads the Qwen4 preset without starting inference. See [model management and deployment](docs/manual.md#models-and-inference) for every option, tokenizer requirements, Modelfiles, and model verification.
 
 ## Inspect and finish
 

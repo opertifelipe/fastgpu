@@ -1,7 +1,7 @@
 use crate::{
     config::{atomic_json, lock_file},
     engines::{deployment_fingerprint, engine_command, engine_env, validate_deployment},
-    models::{DEPLOY_FILE, MODEL_DIR, ModelPreset, preset, valid_model},
+    models::{DEPLOY_FILE, MODEL_DIR, ModelFile, ModelPreset, preset, valid_model},
     process,
 };
 use anyhow::{Context, Result, bail};
@@ -62,7 +62,7 @@ pub fn hash_file(file: &mut File) -> Result<String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
-pub fn verify_model(file: &Path, model: &ModelPreset) -> Result<()> {
+pub fn verify_model(file: &Path, model: &ModelFile) -> Result<()> {
     let metadata = fs::metadata(file)?;
     if metadata.len() != model.size {
         bail!(
@@ -107,6 +107,13 @@ pub async fn download_model(dir: &Path, model: &ModelPreset) -> Result<()> {
         &dir.join("download.lock"),
         "a model download is already in progress",
     )?;
+    for file in &model.files {
+        crate::output::outputln!("Preparing {}", file.file);
+        download_file(dir, file).await?;
+    }
+    Ok(())
+}
+async fn download_file(dir: &Path, model: &ModelFile) -> Result<()> {
     let dest = dir.join(&model.file);
     match fs::metadata(&dest) {
         Ok(_) => {

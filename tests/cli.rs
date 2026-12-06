@@ -14,7 +14,7 @@ fn version_help_and_config_without_credentials() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "fastgpu version 0.3.0\n"
+        "fastgpu version 0.3.1\n"
     );
     for args in [
         vec![],
@@ -102,10 +102,23 @@ fn json_results_cover_global_flags_help_and_empty_state() {
         }
         if args.contains(&"available") {
             let models = value["data"].as_array().unwrap();
-            for alias in ["qwen3.8-27b", "nanbeige4.3-33b"] {
+            for alias in ["qwen3.8-27b", "nanbeige4.3-33b", "qwen4-35b-a3b"] {
                 let model = models.iter().find(|m| m["model"] == alias).unwrap();
                 assert!(model["file"].as_str().unwrap().ends_with(".gguf"));
                 assert!(model["size_bytes"].as_u64().unwrap() > 0);
+                let files = model["files"].as_array().unwrap();
+                assert_eq!(model["file"], files[0]["file"]);
+                assert_eq!(
+                    model["size_bytes"].as_u64().unwrap(),
+                    files
+                        .iter()
+                        .map(|file| file["size_bytes"].as_u64().unwrap())
+                        .sum::<u64>()
+                );
+                if alias == "qwen4-35b-a3b" {
+                    assert_eq!(files.len(), 3);
+                    assert_eq!(model["size_bytes"], 32897838496_u64);
+                }
             }
             assert_eq!(value["output"], "");
         }

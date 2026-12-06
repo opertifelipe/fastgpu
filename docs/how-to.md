@@ -2,7 +2,7 @@
 
 This course takes you from a first terminal command to understanding how the Rust implementation of fastgpu is assembled. It assumes no previous experience with Rust, npm, or SSH. Read Part I before Part II; work through the exercises in a separate directory. Part II walks through the actual repository, file by file, and explains the order in which to build and test each component. The repository source remains the complete implementation: examples in this course are deliberately small teaching examples, not replacements for all production checks.
 
-This course matches the 0.3.0 source tree. The [CLI manual](manual.md) describes the available commands; the [README](../README.md) is the shorter operating introduction. The project contains infrastructure operations that can create billable resources and delete resources: use local fixtures while learning and understand a command before running it against a real account.
+This course matches the 0.3.1 source tree. The [CLI manual](manual.md) describes the available commands; the [README](../README.md) is the shorter operating introduction. The project contains infrastructure operations that can create billable resources and delete resources: use local fixtures while learning and understand a command before running it against a real account.
 
 ## Course map
 
@@ -530,7 +530,7 @@ The key invariant in `up` is **do not create a duplicate after an uncertain writ
 
 ## 24. Presets and downloads: `src/models.rs`, `src/worker.rs`
 
-`models.rs` defines `MODEL_ALIAS`, `MODEL_DIR`, `DEPLOY_FILE`, and `ModelPreset` values. Presets include a filename, pinned download URL, expected size, and expected SHA-256. `list_models` traverses a directory without following symlinks and prints aliases for managed preset paths or quoted absolute paths for custom files.
+`models.rs` defines `MODEL_ALIAS`, `MODEL_DIR`, `DEPLOY_FILE`, and `ModelPreset` values. Each preset contains one or more `ModelFile` entries with a filename, pinned download URL, expected size, and expected SHA-256; the first file is the deployment entry point. `list_models` traverses a directory without following symlinks and prints aliases for managed preset paths or quoted absolute paths for custom files. Managed split presets appear once with their combined size when all parts are present.
 
 In `worker.rs`, define `Deployment` and `Verification` structures. `prepare_model` checks that the environment was initialized before downloading. `download_model` obtains a lock, checks free disk space, creates or opens a partial file, and resumes from its current length. A 206 response must report a matching Range; if a server replies 200, the download restarts from zero. A completed file is synced and checked for size and digest before it is renamed to its final name. A small verification metadata file supports reuse.
 
@@ -542,7 +542,7 @@ In `worker.rs`, define `Deployment` and `Verification` structures. `prepare_mode
 
 Start with `default_model_name`, `model_path`, and `validate_deployment`. Validate the engine name, model alias, context range, Hugging Face ID, tokenizer, Modelfile, and extra arguments. Reserved options protect CLI-managed addresses, ports, model names, and other settings. Then implement `persistent_path`, resolving symlinks and requiring the resolved path to stay on the Network Volume.
 
-`gguf_fingerprint` checks the GGUF magic, file size, and SHA-256, with a cache tied to file metadata. `deployment_fingerprint` handles GGUF files, checkpoint metadata, Hugging Face IDs, and Modelfiles as implemented in the source. The cache assumes trusted processes on the volume; it is not a defense against a malicious process deliberately preserving metadata.
+`gguf_fingerprint` checks the GGUF magic, file size, and SHA-256, with a cache tied to file metadata. For split GGUFs, use the first part's path; every part must remain in the same directory and contributes to the fingerprint. `deployment_fingerprint` handles GGUF files, checkpoint metadata, Hugging Face IDs, and Modelfiles as implemented in the source. The cache assumes trusted processes on the volume; it is not a defense against a malicious process deliberately preserving metadata.
 
 `engine_command` returns a program name and an argument vector for llama.cpp, Ollama, or vLLM. For managed services the host is loopback and the port is 8080. `ready_model` checks health and the expected catalog alias; Ollama additionally checks its loaded models. `worker_deploy` serializes changes with a lock, resolves presets and fingerprints, reuses an identical ready deployment, otherwise stops the prior service, writes the manifest, starts the service, and handles Ollama import/load. `worker_ready` checks the current manifest.
 
@@ -691,7 +691,7 @@ Read `docker/Dockerfile` from top to bottom. The `cli` stage copies the Cargo ma
 
 `docker/packages.apt` lists system packages; `docker/requirements.txt` lists Python requirements. The numbered installation scripts install build dependencies and tools such as GitHub CLI, Codex, llama.cpp, and Ollama. `entrypoint.sh` prepares the persistent workspace and SSH. `supervisord.conf` defines the SSH server and the disabled-by-default inference program with persistent logs. Inspect each file before changing it; external binaries and dependencies should be pinned and verified according to the repository's existing approach.
 
-`make image` builds the complete image, which can be large. `docker build --target cli -f docker/Dockerfile -t fastgpu-cli-test .` checks just the builder stage. Neither build publishes an image. The 0.3.0 Rust worker must be present in an image used for deployment; changing the local executable alone does not replace a Pod's image.
+`make image` builds the complete image, which can be large. `docker build --target cli -f docker/Dockerfile -t fastgpu-cli-test .` checks just the builder stage. Neither build publishes an image. The 0.3.1 Rust worker must be present in an image used for deployment; changing the local executable alone does not replace a Pod's image.
 
 ## 28. Tests: `src/tests.rs` and `tests/cli.rs`
 
@@ -794,12 +794,12 @@ make test-npm
 make npm-package
 ```
 
-The current unscoped archive is `dist/fastgpu-0.3.0.tgz`. Test it in a temporary prefix without replacing a global installation:
+The current unscoped archive is `dist/fastgpu-0.4.8.tgz`. Test it in a temporary prefix without replacing a global installation:
 
 ```sh
 package_test_dir=$(mktemp -d)
 npm install --global --prefix "$package_test_dir" --offline --ignore-scripts \
-  ./dist/fastgpu-0.3.0.tgz
+  ./dist/fastgpu-0.4.8.tgz
 GPU_CONFIG_DIR="$package_test_dir/profile" "$package_test_dir/bin/fastgpu" --version
 GPU_CONFIG_DIR="$package_test_dir/profile" "$package_test_dir/bin/fastgpu" --help
 ```

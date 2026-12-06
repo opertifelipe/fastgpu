@@ -1056,6 +1056,31 @@ fn gguf_fingerprint_tracks_changes_and_rejects_invalid_header() {
     assert!(gguf_fingerprint(&file, &cache).is_err());
 }
 #[test]
+fn split_gguf_fingerprint_checks_every_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("checks");
+    let files: Vec<_> = (1..=3)
+        .map(|index| dir.path().join(format!("model-{index:05}-of-00003.gguf")))
+        .collect();
+    fs::write(&files[0], format!("GGUF{}", "a".repeat(64))).unwrap();
+    assert!(gguf_fingerprint(&files[0], &cache).is_err());
+    for file in &files[1..] {
+        fs::write(file, format!("GGUF{}", "b".repeat(64))).unwrap();
+    }
+    let first = gguf_fingerprint(&files[0], &cache).unwrap();
+    assert_eq!(gguf_fingerprint(&files[0], &cache).unwrap(), first);
+    fs::write(&files[1], format!("GGUF{}", "c".repeat(65))).unwrap();
+    assert_ne!(gguf_fingerprint(&files[0], &cache).unwrap(), first);
+    assert!(gguf_fingerprint(&files[1], &cache).is_err());
+    fs::remove_file(&files[2]).unwrap();
+    assert!(gguf_fingerprint(&files[0], &cache).is_err());
+    let outside = tempfile::tempdir().unwrap();
+    let escaped = outside.path().join("part.gguf");
+    fs::write(&escaped, format!("GGUF{}", "d".repeat(64))).unwrap();
+    symlink(escaped, &files[2]).unwrap();
+    assert!(gguf_fingerprint(&files[0], &cache).is_err());
+}
+#[test]
 fn deployment_validation_and_reserved_arguments() {
     let base = deployment();
     validate_deployment(&base).unwrap();
@@ -1214,29 +1239,40 @@ async fn preset_downloads_resume_restart_verify_and_reuse() {
             })
             .await;
             let mut model = preset(alias).unwrap();
-            model.url = format!("{}/{}", server.url, model.file);
-            model.size = data.len() as u64;
-            model.sha256 = if mode == "bad checksum" {
-                "0".repeat(64)
-            } else {
-                format!("{:x}", Sha256::digest(&data))
-            };
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join(&model.file);
-            fs::write(format!("{}.partial", path.display()), &data[..8]).unwrap();
+            let last = model.files.len() - 1;
+            for (index, file) in model.files.iter_mut().enumerate() {
+                file.url = format!("{}/{}", server.url, file.file);
+                file.size = data.len() as u64;
+                file.sha256 = if mode == "bad checksum" && index == last {
+                    "0".repeat(64)
+                } else {
+                    format!("{:x}", Sha256::digest(&data))
+                };
+                let path = dir.path().join(&file.file);
+                fs::write(format!("{}.partial", path.display()), &data[..8]).unwrap();
+            }
             let result = download_model(dir.path(), &model).await;
             if mode.starts_with("bad") {
                 assert!(result.is_err());
-                assert!(!path.exists());
+                assert!(!dir.path().join(&model.files[last].file).exists());
+                if mode == "bad checksum" && last > 0 {
+                    assert!(dir.path().join(&model.files[0].file).exists());
+                }
                 continue;
             }
             result.unwrap();
-            assert_eq!(fs::read(&path).unwrap(), data);
-            assert!(!Path::new(&format!("{}.partial", path.display())).exists());
+            for file in &model.files {
+                let path = dir.path().join(&file.file);
+                assert_eq!(fs::read(&path).unwrap(), data);
+                assert!(!Path::new(&format!("{}.partial", path.display())).exists());
+            }
             download_model(dir.path(), &model).await.unwrap();
-            assert_eq!(*n.lock().unwrap(), 1);
-            model.sha256 = "0".repeat(64);
-            assert!(verify_model(&path, &model).is_err());
+            assert_eq!(*n.lock().unwrap(), model.files.len());
+            let file = &mut model.files[last];
+            file.sha256 = "0".repeat(64);
+            assert!(verify_model(&dir.path().join(&file.file), file).is_err());
+            assert!(download_model(dir.path(), &model).await.is_err());
         }
     }
 }
@@ -1246,7 +1282,9 @@ fn model_list_targets_exclude_partial_cache_and_symlinks() {
     let root = dir.path();
     let managed = root.join(".gpu/models");
     let custom = root.join("models/my model's weights.gguf");
-    let copy = root.join("models").join(preset(MODEL_ALIAS).unwrap().file);
+    let copy = root
+        .join("models")
+        .join(&preset(MODEL_ALIAS).unwrap().files[0].file);
     let mut files = vec![
         custom.clone(),
         copy.clone(),
@@ -1254,7 +1292,13 @@ fn model_list_targets_exclude_partial_cache_and_symlinks() {
         managed.join("cached.gguf.verified.json"),
     ];
     for alias in preset_aliases() {
-        files.push(managed.join(preset(alias).unwrap().file));
+        files.extend(
+            preset(alias)
+                .unwrap()
+                .files
+                .iter()
+                .map(|file| managed.join(&file.file)),
+        );
     }
     for file in files {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1278,6 +1322,25 @@ fn model_list_targets_exclude_partial_cache_and_symlinks() {
     for hidden in [".partial", ".verified.json", "linked.gguf"] {
         assert!(!text.contains(hidden));
     }
+    assert_eq!(text.matches("qwen4-35b-a3b").count(), 1);
+    assert!(!text.contains("-00002-of-00003.gguf"));
+    let last = managed.join(&preset("qwen4-35b-a3b").unwrap().files[2].file);
+    fs::remove_file(&last).unwrap();
+    let mut incomplete = Vec::new();
+    list_models(&mut incomplete, root, &managed).unwrap();
+    assert!(
+        !String::from_utf8(incomplete)
+            .unwrap()
+            .contains("qwen4-35b-a3b")
+    );
+    symlink(&custom, last).unwrap();
+    let mut incomplete = Vec::new();
+    list_models(&mut incomplete, root, &managed).unwrap();
+    assert!(
+        !String::from_utf8(incomplete)
+            .unwrap()
+            .contains("qwen4-35b-a3b")
+    );
     let mut out = Vec::new();
     list_models(&mut out, root, &managed).unwrap();
     assert!(
@@ -1398,7 +1461,7 @@ async fn startup_creates_a_pod_without_preparing_models() {
     stub_program(
         dir.path(),
         "ssh",
-        "printf '%s\\n' \"$@\" >> \"$FASTGPU_TEST_CAPTURE\"\nfor arg do case \"$arg\" in *--version*) echo 'fastgpu version 0.3.0';; esac; done",
+        "printf '%s\\n' \"$@\" >> \"$FASTGPU_TEST_CAPTURE\"\nfor arg do case \"$arg\" in *--version*) echo 'fastgpu version 0.3.1';; esac; done",
     );
     let output = fixture_cli(dir.path(), &server, &["up"]).await;
     assert!(output.status.success(), "{output:?}");
@@ -1433,7 +1496,7 @@ async fn startup_resumes_and_reuses_selected_pod_without_preparing_models() {
         stub_program(
             dir.path(),
             "ssh",
-            "printf '%s\\n' \"$@\" >> \"$FASTGPU_TEST_CAPTURE\"\nfor arg do case \"$arg\" in *--version*) echo 'fastgpu version 0.3.0';; esac; done",
+            "printf '%s\\n' \"$@\" >> \"$FASTGPU_TEST_CAPTURE\"\nfor arg do case \"$arg\" in *--version*) echo 'fastgpu version 0.3.1';; esac; done",
         );
         for args in [vec!["up"], vec!["up", "--small", "--skip-model"]] {
             let output = fixture_cli(dir.path(), &server, &args).await;

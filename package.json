@@ -1,8 +1,8 @@
 {
   "name": "fastgpu",
-  "version": "0.4.4",
+  "version": "0.4.8",
   "fastgpu": {
-    "cliVersion": "0.3.0"
+    "cliVersion": "0.3.1"
   },
   "publishConfig": {
     "access": "public",

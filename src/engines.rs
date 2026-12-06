@@ -137,6 +137,25 @@ pub fn persistent_path(root: &Path, name: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 pub fn gguf_fingerprint(path: &Path, cache_dir: &Path) -> Result<String> {
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let split = Regex::new(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$")?;
+    let Some(parts) = split.captures(name) else {
+        return gguf_file_fingerprint(path, cache_dir);
+    };
+    let count: usize = parts[3].parse()?;
+    if &parts[2] != "00001" || count == 0 {
+        bail!("deploy a split GGUF using its first part (-00001-of-xxxxx.gguf)");
+    }
+    let directory = path.parent().context("missing GGUF directory")?;
+    let mut hash = Sha256::new();
+    for index in 1..=count {
+        let file = directory.join(format!("{}-{index:05}-of-{count:05}.gguf", &parts[1]));
+        let file = persistent_path(directory, &file)?;
+        hash.update(gguf_file_fingerprint(&file, cache_dir)?);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+fn gguf_file_fingerprint(path: &Path, cache_dir: &Path) -> Result<String> {
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() < 24 {
@@ -338,7 +357,7 @@ pub async fn worker_deploy(mut wanted: Deployment) -> Result<()> {
     if let Some(model) = preset(&wanted.target) {
         prepare_model(&wanted.target).await?;
         wanted.target = Path::new(MODEL_DIR)
-            .join(model.file)
+            .join(&model.files[0].file)
             .to_string_lossy()
             .into();
     }
