@@ -47,6 +47,8 @@ docker exec "$container" bash -ec '
 '
 docker exec --user gpu "$container" bash -ec '
     test "$(sudo -n id -u)" = 0
+    cmp /opt/gpu/codex-AGENTS.md /home/gpu/.codex/AGENTS.md
+    printf "\nCustom user guidance\n" >> /home/gpu/.codex/AGENTS.md
     mkdir -p /home/gpu/.vscode-server/extensions/smoke-test /home/gpu/.vscode-server/data/User
     printf extension > /home/gpu/.vscode-server/extensions/smoke-test/asset
     printf settings > /home/gpu/.vscode-server/data/User/settings.json
@@ -57,7 +59,8 @@ docker rm "$container" >/dev/null
 container=
 start
 docker exec --user gpu "$container" bash -ec '
+    test "$(tail -n 1 /home/gpu/.codex/AGENTS.md)" = "Custom user guidance"
     test "$(cat /home/gpu/.vscode-server/extensions/smoke-test/asset)" = extension
     test "$(cat /home/gpu/.vscode-server/data/User/settings.json)" = settings
 '
-echo 'Workspace image version, startup, and VS Code restore verified'
+echo 'Workspace image version, startup, Codex guidance, and VS Code restore verified'

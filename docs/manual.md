@@ -781,6 +781,8 @@ Startup requires a mounted `/workspace` and `PUBLIC_KEY`; `up` supplies them. It
 
 Codex includes the distribution's `bubblewrap` package. Its `~/.codex/app-server-control` directory points to `/run/gpu/codex-app-server-control`, owned by `gpu` with mode `0700`, so daemon startup works when the Network Volume reports permissive directory modes. An existing directory is preserved inside `~/.codex/app-server-control.backup.XXXXXX` before replacement with the symlink. Configuration and sessions remain on the persistent volume; the socket directory is recreated at container startup.
 
+Startup also creates `~/.codex/AGENTS.md` from [the English workspace guidance](../docker/codex-AGENTS.md) when no file or symlink already exists there. It explains the remote RunPod environment, the persistent volume and home, and the preference for local Python virtual environments, caches, builds, and temporary files to reduce Network Volume I/O. Important data stays on persistent storage, and Codex is instructed to ask the user when the storage choice is unclear. Existing user guidance is never overwritten.
+
 Supervisor starts SSH automatically. Inference starts through `deploy`, including after a new Pod is created from an existing volume. Inference logs rotate at 20 MB with three backups. `HF_HOME`, `TORCH_HOME`, `UV_CACHE_DIR`, and `OLLAMA_MODELS` point to persistent locations. `VLLM_USE_FLASHINFER_SAMPLER=0` is an image setting; it does not disable GPU inference.
 
 ### Upgrading the image

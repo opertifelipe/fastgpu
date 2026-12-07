@@ -54,6 +54,9 @@ chown gpu:gpu /run/gpu
 install -d -o gpu -g gpu -m 700 /run/gpu/codex-app-server-control
 codex_home="$state/home/.codex"
 runuser -u gpu -- mkdir -p "$codex_home"
+if [[ ! -e "$codex_home/AGENTS.md" && ! -L "$codex_home/AGENTS.md" ]]; then
+    runuser -u gpu -- cp /opt/gpu/codex-AGENTS.md "$codex_home/AGENTS.md"
+fi
 if [[ -e "$codex_home/app-server-control" && ! -L "$codex_home/app-server-control" ]]; then
     backup=$(runuser -u gpu -- mktemp -d "$codex_home/app-server-control.backup.XXXXXX")
     runuser -u gpu -- mv -- "$codex_home/app-server-control" "$backup/"

@@ -81,6 +81,8 @@ fastgpu shell
 
 The Network Volume is mounted at `/workspace`. The remote home `/home/gpu` points to `/workspace/.gpu/home`; both survive Pod termination.
 
+At startup, the image creates `~/.codex/AGENTS.md` if it is absent, providing global Codex guidance for every project. The English instructions explain the remote RunPod environment and recommend local disk for Python virtual environments, caches, builds, and other disposable files with heavy I/O, while keeping repositories, models, datasets, and important results on the Network Volume. Existing guidance is preserved. Local files must be saved to persistent storage if they need to survive Pod deletion.
+
 | Use | Remote location |
 | --- | --- |
 | Projects, datasets, training outputs | Your directories under `/home/gpu` or `/workspace` |
