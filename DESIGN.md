@@ -2,34 +2,26 @@
 
 ## Goal
 
-`fastgpu` turns a RunPod Pod into a personal development and compute environment: persistent repositories and data, SSH access, local VS Code, your own scripts, and model deployment accessible from localhost.
+`fastgpu` makes one disposable RunPod GPU Pod feel like an extension of the local computer. Users keep direct control of creation and destruction, run their own training tools, and deploy model inference through localhost.
 
-Users run training with their preferred tools. The client manages infrastructure, volume attachment, connections, and the inference service.
+## Storage and lifecycle
 
-## Language
+The Pod has a 200 GB container disk by default, configurable with `up --disk GB`. Repositories and editor files live in the disposable home. The selected RunPod Network Volume mounts at `/home/gpu/data`. GGUF presets and the Hugging Face model cache persist in `llama.cpp-models` and `hf_models` there.
 
-Rust provides one executable for the local client and remote worker without a language runtime installation. Clap defines commands and flags, Serde preserves the JSON configuration and manifests, Reqwest/rustls handles HTTP, and Tokio coordinates subprocesses, signals, and timeouts. OpenSSH and rsync handle authentication, terminals, tunnels, and transfers. Cargo and the committed lockfile define the build for both the CLI and the Docker image.
+`up` lists all account Pods and refuses to create another when any non-terminated Pod exists. This includes stopped Pods and Pods created by other tools. A profile lock serializes local lifecycle operations. An uncertain creation blocks retries until `down` reconciles the account. `down` requests deletion for every account Pod, attempts the remaining deletions after a failure, waits for termination, and clears local state only on success.
 
-## Image and data separation
+## Configuration and access
 
-The Ubuntu/CUDA image contains software. The Network Volume mounted at `/workspace` contains the home directory, repositories, datasets, checkpoints, GGUF files, and caches. `/home/gpu` points to the home directory on that volume.
+`init` configures the image and SSH identity and opens a private environment file in Vim. `venv` edits the same file. Values are parsed as literal assignments, sent at creation, and exported for SSH sessions. Config and status output omit their values.
 
-This allows Pods to be recreated or images updated while retaining work. System software is added to the image; project dependencies can live in persistent uv environments inside each repository.
+OpenSSH and rsync provide shell access, VS Code integration, tunnels, and transfers. `clone` authenticates using local Git and transfers a Git bundle to build a checkout in the Pod home. Local credential stores and private keys remain local. The checkout retains the original origin URL.
 
-## Inference engines
+## Inference
 
-Deployment accepts a path on the volume and selects llama.cpp, Ollama, or vLLM. One managed service uses internal port 8080; the client exposes its API through SSH on the local loopback interface.
+Two downloadable Qwen presets, custom GGUF files, checkpoints, and vLLM Hugging Face IDs remain supported. llama.cpp, Ollama, and vLLM share one managed service on remote port 8080. Deployment prepares models, validates files, starts inference, waits for readiness, and establishes the localhost tunnel. `undeploy` stops inference without destroying the Pod.
 
-Engines have different format and configuration requirements. The CLI provides additional arguments and a custom Modelfile without assuming that every GGUF works with every engine. Qwen and Nanbeige are optional presets; the main workflow supports users' own models.
+## Implementation
 
-## Machine selection and control
+Rust supplies the local CLI and the matching image worker. Clap defines the public commands, Serde handles configuration and manifests, Reqwest handles RunPod HTTP requests, and Tokio coordinates processes and waits. The worker is an internal image protocol, hidden from normal command help. Client and worker versions must match.
 
-Selection looks for a compatible On-Demand NVIDIA GPU available in the volume's data center, within the selected size's price range and any configured price cap. Small is the default; medium prefers a rate near $3/hour, while small, large, and xlarge prefer the cheapest matching offer. The actual compute rate is checked after creation. Capacity shortages do not trigger automatic replacement volumes or data migration.
-
-Running `fastgpu` without arguments displays help. Explicit startup with `up` reports and reuses the selected Pod. Before creating a Pod, the client checks the account for other non-terminated fastgpu Pods; a new machine requires explicitly terminating the previous one with `down`.
-
-`info` shows resources and networking; `connect` produces SSH/TCP commands; `shell` opens an interactive session or runs a remote program. API credentials remain local and SSH uses a dedicated identity.
-
-## Future extensions
-
-Extension points include engine definitions, Docker installation scripts, and profile configuration. Continuous synchronization, autonomous shutdown, S3 transfers, and training management are outside the current implementation. Start with the [README](README.md) and see the [CLI reference](docs/manual.md) and [implementation course](docs/how-to.md) for details.
+GPU selection searches compatible On-Demand NVIDIA offers in the selected volume's data center. Size bands and compute price caps are preserved. See the [manual](docs/manual.md) for the interface.

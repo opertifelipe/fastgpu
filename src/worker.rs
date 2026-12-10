@@ -139,7 +139,7 @@ async fn download_file(dir: &Path, model: &ModelFile) -> Result<()> {
     let required = model.size - offset + (1 << 30);
     if fs2::available_space(dir)? < required {
         bail!(
-            "insufficient volume space: at least {:.1} GB of free space required",
+            "insufficient model volume space: at least {:.1} GB of free space required",
             required as f64 / 1e9
         );
     }
@@ -224,29 +224,4 @@ pub fn worker_serve() -> Result<()> {
         .envs(engine_env())
         .exec();
     Err(error).context("could not execute inference engine")
-}
-pub async fn worker_check() -> Result<()> {
-    let checks = vec![
-        vec!["python", "--version"],
-        vec!["uv", "--version"],
-        vec!["gh", "--version"],
-        vec!["codex", "--version"],
-        vec!["llama-server", "--version"],
-        vec!["ollama", "--version"],
-        vec![
-            "nvidia-smi",
-            "--query-gpu=name,memory.total,driver_version",
-            "--format=csv,noheader",
-        ],
-        vec![
-            "python",
-            "-c",
-            "import torch, vllm; print('vLLM', vllm.__version__, 'PyTorch', torch.__version__, 'CUDA', torch.version.cuda); assert torch.cuda.is_available(), 'CUDA is not available'; x=torch.ones((32,32),device='cuda'); assert (x@x)[0,0].item()==32; print('CUDA computation succeeded')",
-        ],
-    ];
-    for args in checks {
-        crate::output::outputln!("Checking: {}", args[0]);
-        process::command(args[0], &args[1..]).await?;
-    }
-    Ok(())
 }

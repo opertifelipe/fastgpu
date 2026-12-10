@@ -12,7 +12,7 @@ use std::{
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REMOTE_HOME: &str = "/home/gpu";
-pub const WORKSPACE: &str = "/workspace";
+pub const DATA_DIR: &str = "/home/gpu/data";
 pub const DEFAULT_IMAGE: &str = "felipeoperti/fastgpu-workspace:latest";
 fn zero(n: &i64) -> bool {
     *n == 0
@@ -49,7 +49,7 @@ impl Default for Config {
             min_vram_gb: 24,
             min_ram_gb: 32,
             min_cuda: "13.0".into(),
-            container_disk_gb: 40,
+            container_disk_gb: 200,
             max_price: 0.0,
             context_tokens: 131072,
             local_port: 8080,
@@ -63,8 +63,6 @@ pub struct State {
     pub pod_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub pending_name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub volume_id: String,
     pub managed: bool,
     #[serde(skip_serializing_if = "zero")]
     pub tunnel_port: i64,

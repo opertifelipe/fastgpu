@@ -1,8 +1,8 @@
 {
   "name": "fastgpu",
-  "version": "0.4.8",
+  "version": "0.5.0",
   "fastgpu": {
-    "cliVersion": "0.3.1"
+    "cliVersion": "0.5.0"
   },
   "publishConfig": {
     "access": "public",
@@ -22,15 +22,23 @@
     "npm/bin/fastgpu",
     "logo/fastgpu-logo.svg",
     "docs/manual.md",
-    "docs/how-to.md",
     "DESIGN.md",
     "Cargo.toml",
     "Cargo.lock",
     "Makefile",
-    "src/",
+    ".dockerignore",
+    "src/*.rs",
     "scripts/build-npm.cjs",
-    "docker/",
-    "tests/"
+    "docker/Dockerfile",
+    "docker/codex-AGENTS.md",
+    "docker/entrypoint.sh",
+    "docker/install.d/*.sh",
+    "docker/packages.apt",
+    "docker/requirements.txt",
+    "docker/supervisord.conf",
+    "tests/*.rs",
+    "tests/*.sh",
+    "tests/*.test.cjs"
   ],
   "os": ["linux"],
   "cpu": ["x64"],

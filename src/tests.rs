@@ -3,7 +3,6 @@ use crate::{
     cli::{Cli, Commands},
     config::*,
     engines::*,
-    info::public_pod_details,
     lifecycle::capacity_rejected,
     models::*,
     process,
@@ -127,6 +126,7 @@ fn api(server: &Server) -> Api {
 fn app(dir: &Path, server: &Server) -> App {
     let mut app = App::load(dir).unwrap();
     app.api = Some(api(server));
+    app.config.volume = "v".into();
     app
 }
 fn fixture_keys(app: &App) {
@@ -151,17 +151,17 @@ fn gpu(id: &str, price: f64, memory: i64, dc: &str) -> Gpu {
         ..Gpu::default()
     }
 }
+fn volume() -> Value {
+    json!({"id":"v","name":"model-cache","size":100,"dataCenter":"TEST"})
+}
 fn catalog() -> Value {
     json!({"gpus":[gpu("small",0.4,24,"TEST"),gpu("medium",3.0,48,"TEST"),gpu("medium-fallback",2.5,48,"TEST"),gpu("large",4.0,96,"TEST")]})
-}
-fn volume_list() -> Value {
-    json!({"networkVolumes":[{"id":"v","name":"volume-test","size":50,"dataCenter":"TEST"}]})
 }
 fn deployment() -> Deployment {
     Deployment {
         model: "my-model".into(),
         engine: "llama.cpp".into(),
-        target: "/workspace/models/custom.gguf".into(),
+        target: "/home/gpu/models/custom.gguf".into(),
         context: 4096,
         ..Deployment::default()
     }
@@ -175,42 +175,12 @@ async fn dispatch(app: &mut App, args: &[&str]) -> Result<()> {
 }
 
 #[tokio::test]
-async fn json_init_separates_messages_and_data_and_refuses_ambiguous_selection() {
-    let server = server(|_| {
-        ok(json!({"networkVolumes":[
-            {"id":"v","name":"first"},{"id":"other","name":"second"}
-        ]}))
+async fn init_resets_saved_images_to_latest_unless_explicitly_overridden() {
+    let server = server(|r| {
+        assert_eq!(r.path, "/network-volumes");
+        ok(json!({"networkVolumes":[volume()]}))
     })
     .await;
-    let dir = tempfile::tempdir().unwrap();
-    let mut app = app(dir.path(), &server);
-    fixture_keys(&app);
-    crate::output::OUTPUT
-        .scope(
-            std::cell::RefCell::new(crate::output::Output::default()),
-            async {
-                let result = dispatch(&mut app, &["init"]).await;
-                let value = crate::output::envelope(&result);
-                assert_eq!(value["error"]["code"], "INVALID_ARGUMENT");
-                assert!(!dir.path().join("config.json").exists());
-                let result = dispatch(&mut app, &["init", "--volume", "v"]).await;
-                let value = crate::output::envelope(&result);
-                assert_eq!(value["ok"], true);
-                assert_eq!(value["data"]["volume"], "v");
-                assert!(
-                    value["output"]
-                        .as_str()
-                        .unwrap()
-                        .contains("Configuration saved")
-                );
-            },
-        )
-        .await;
-}
-
-#[tokio::test]
-async fn init_resets_saved_images_to_latest_unless_explicitly_overridden() {
-    let server = server(|_| ok(volume_list())).await;
     let dir = tempfile::tempdir().unwrap();
     let mut initial = app(dir.path(), &server);
     initial.config.image = "example/workspace@sha256:old-image".into();
@@ -229,38 +199,6 @@ async fn init_resets_saved_images_to_latest_unless_explicitly_overridden() {
         assert_eq!(app.config.image, expected);
         assert_eq!(App::load(dir.path()).unwrap().config.image, expected);
     }
-}
-
-#[tokio::test]
-async fn json_startup_plan_is_structured_and_api_errors_keep_their_category() {
-    let server = server(|r| match r.path.as_str() {
-        "/pods" => ok(json!({"pods":[]})),
-        "/network-volumes" => ok(volume_list()),
-        _ if r.path.starts_with("/catalog/gpus") => ok(catalog()),
-        _ => response(403, json!({"detail":"permission denied"})),
-    })
-    .await;
-    let dir = tempfile::tempdir().unwrap();
-    let mut app = app(dir.path(), &server);
-    crate::output::OUTPUT
-        .scope(
-            std::cell::RefCell::new(crate::output::Output::default()),
-            async {
-                let result = dispatch(&mut app, &["up", "--dry-run", "--volume", "v"]).await;
-                let value = crate::output::envelope(&result);
-                assert_eq!(value["ok"], true, "{value}");
-                assert_eq!(value["data"]["volume"]["id"], "v");
-                assert_eq!(value["data"]["size"], "small");
-                assert!(value["data"]["offers"].is_array());
-                assert!(!dir.path().join("state.json").exists());
-                app.state.pod_id = "forbidden".into();
-                let result = dispatch(&mut app, &["status"]).await;
-                let value = crate::output::envelope(&result);
-                assert_eq!(value["error"]["code"], "AUTHENTICATION");
-                assert_eq!(value["error"]["exit_code"], 4);
-            },
-        )
-        .await;
 }
 
 #[test]
@@ -304,36 +242,6 @@ fn cli_rejects_extra_arguments_and_conflicting_sizes() {
     ] {
         assert!(Cli::try_parse_from(std::iter::once("fastgpu").chain(args)).is_err());
     }
-}
-#[test]
-fn shell_keeps_remote_flags_and_deploy_accepts_repeated_args() {
-    let cli = Cli::try_parse_from([
-        "fastgpu",
-        "shell",
-        "--cwd",
-        "vol:project",
-        "python",
-        "-c",
-        "print(1)",
-        "--help",
-    ])
-    .unwrap();
-    match cli.command.unwrap() {
-        Commands::Shell { cwd, command, .. } => {
-            assert_eq!(cwd, "vol:project");
-            assert_eq!(command, ["python", "-c", "print(1)", "--help"]);
-        }
-        _ => panic!(),
-    }
-    assert!(Cli::try_parse_from(["fastgpu", "deploy", "--arg=--threads", "--arg=4"]).is_ok());
-}
-#[test]
-fn volume_identity() {
-    let volumes: Vec<Volume> =
-        serde_json::from_value(json!([{"id":"a","name":"same"},{"id":"b","name":"same"}])).unwrap();
-    assert!(resolve_volume(&volumes, "same").is_err());
-    assert_eq!(resolve_volume(&volumes, "b").unwrap().id, "b");
-    assert!(resolve_volume(&volumes, "absent").is_err());
 }
 #[test]
 fn cheapest_compatible_gpu_and_architecture() {
@@ -425,11 +333,19 @@ async fn pagination_and_no_retry_on_create() {
     let count = posts.clone();
     let server = server(move |r| {
         assert!(r.headers.contains("Bearer test-secret"));
-        if r.method == "POST" { *count.lock().unwrap() += 1; return response(503,json!({"detail":"test-secret unavailable"})); }
-        if r.path.contains("cursor=next") { ok(json!({"networkVolumes":[{"id":"b"}]})) } else { ok(json!({"networkVolumes":[{"id":"a"}],"pagination":{"hasNextPage":true,"nextCursor":"next"}})) }
-    }).await;
+        if r.method == "POST" {
+            *count.lock().unwrap() += 1;
+            return response(503, json!({"detail":"test-secret unavailable"}));
+        }
+        if r.path.contains("cursor=next") {
+            ok(json!({"pods":[{"id":"b"}]}))
+        } else {
+            ok(json!({"pods":[{"id":"a"}],"pagination":{"hasNextPage":true,"nextCursor":"next"}}))
+        }
+    })
+    .await;
     let api = api(&server);
-    assert_eq!(api.volumes().await.unwrap().len(), 2);
+    assert_eq!(api.pods().await.unwrap().len(), 2);
     let error = api
         .request(Method::POST, "/pods", Some(&json!({"name":"test"})))
         .await
@@ -475,18 +391,6 @@ async fn transient_get_retries_but_redirect_does_not() {
     })
     .await;
     assert!(is_status(&api(&redirect).pods().await.unwrap_err(), 302));
-}
-#[tokio::test]
-async fn sse_logs() {
-    let server = server(|_| Response {
-        status: 200,
-        headers: "Content-Type: text/event-stream\r\n".into(),
-        body: b"id: 1\ndata: {\"source\":\"container\",\"line\":\"ready\"}\n\n".to_vec(),
-    })
-    .await;
-    let mut out = Vec::new();
-    api(&server).logs("p", &mut out).await.unwrap();
-    assert_eq!(out, b"[container] ready\n");
 }
 #[test]
 fn profile_defaults_legacy_json_and_permissions() {
@@ -543,42 +447,6 @@ fn profile_lock_and_atomic_json() {
     );
 }
 #[tokio::test]
-async fn uncertain_creation_is_reconciled_without_duplicate() {
-    let posts = Arc::new(Mutex::new(0));
-    let count = posts.clone();
-    let mut name = String::new();
-    let server = server(move |r| match (r.method.as_str(), r.path.as_str()) {
-        ("POST", "/pods") => {
-            *count.lock().unwrap() += 1;
-            name = r.body["name"].as_str().unwrap().into();
-            assert_eq!(r.body["cloud"], "SECURE");
-            assert_eq!(r.body["gpu"]["count"], 1);
-            assert_eq!(r.body["gpu"]["minRamPerGpu"], 32);
-            assert!(r.body["env"].get("RUNPOD_API_KEY").is_none());
-            response(503, json!({"detail":"upstream timed out"}))
-        }
-        (_, "/pods") => ok(if name.is_empty() {
-            json!({"pods":[]})
-        } else {
-            json!({"pods":[{"id":"created","name":name,"status":"RUNNING"}]})
-        }),
-        (_, "/pods/created") => ok(json!({"id":"created","name":name,"status":"RUNNING"})),
-        (_, "/network-volumes") => ok(volume_list()),
-        _ if r.path.starts_with("/catalog/gpus?") => ok(catalog()),
-        _ => panic!("unexpected {} {}", r.method, r.path),
-    })
-    .await;
-    let dir = tempfile::tempdir().unwrap();
-    let mut app = app(dir.path(), &server);
-    fixture_keys(&app);
-    assert!(app.up("v", "small", false).await.is_err());
-    assert!(!app.state.pending_name.is_empty());
-    let mut app = super::tests::app(dir.path(), &server);
-    app.up("", "small", true).await.unwrap();
-    assert_eq!(app.state.pod_id, "created");
-    assert_eq!(*posts.lock().unwrap(), 1);
-}
-#[tokio::test]
 async fn startup_capacity_retries_stay_in_size() {
     for (args, expected) in [
         (vec!["up"], vec!["small"]),
@@ -593,8 +461,9 @@ async fn startup_capacity_retries_stay_in_size() {
                     .push(r.body["gpu"]["id"].as_str().unwrap().to_string());
                 response(400, json!({"detail":"capacity exhausted"}))
             }
-            ("GET", "/pods") => ok(json!({"pods":[]})),
-            ("GET", "/network-volumes") => ok(volume_list()),
+            ("GET", "/network-volumes/v") => ok(volume()),
+            ("GET", "/pods?includeClusterPods=true") => ok(json!({"pods":[]})),
+
             _ if r.path.starts_with("/catalog/gpus?") => ok(catalog()),
             _ => panic!("unexpected request"),
         })
@@ -614,8 +483,8 @@ async fn startup_dry_run_is_read_only_and_empty_tier_fails() {
     let server = server(|r| {
         assert_eq!(r.method, "GET");
         match r.path.as_str() {
-            "/pods" => ok(json!({"pods":[]})),
-            "/network-volumes" => ok(volume_list()),
+            "/network-volumes/v" => ok(volume()),
+            "/pods?includeClusterPods=true" => ok(json!({"pods":[]})),
             _ => ok(catalog()),
         }
     })
@@ -654,62 +523,38 @@ async fn startup_blocks_existing_unselected_pods_across_pages() {
         let dir = tempfile::tempdir().unwrap();
         assert!(
             app(dir.path(), &server)
-                .up("", "large", false)
+                .up("large", false)
                 .await
                 .unwrap_err()
                 .to_string()
-                .contains("already exists")
+                .contains("already active")
         );
     }
 }
 #[tokio::test]
 async fn startup_fails_closed_when_listing_fails() {
     let server = server(|r| {
-        assert_eq!(r.path, "/pods");
+        assert_eq!(r.path, "/pods?includeClusterPods=true");
         response(403, json!({}))
     })
     .await;
     let dir = tempfile::tempdir().unwrap();
     assert!(is_status(
         &app(dir.path(), &server)
-            .up("", "small", false)
+            .up("small", false)
             .await
             .unwrap_err(),
         403
     ));
 }
 #[tokio::test]
-async fn selected_pod_is_reused_on_dry_run_and_volume_change_is_refused() {
-    let server = server(|r| {
-        assert_eq!(r.method, "GET");
-        match r.path.as_str() {
-            "/pods/p" => {
-                ok(json!({"id":"p","status":"EXITED","mounts":{"network":[{"volumeId":"old"}]}}))
-            }
-            "/network-volumes" => ok(volume_list()),
-            _ => panic!("unexpected request"),
-        }
-    })
-    .await;
-    let dir = tempfile::tempdir().unwrap();
-    let mut app = app(dir.path(), &server);
-    app.state.pod_id = "p".into();
-    assert_eq!(app.up("", "xlarge", true).await.unwrap().id, "p");
-    assert!(
-        app.up("v", "small", true)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("another volume")
-    );
-}
-#[tokio::test]
 async fn actual_price_cap_terminates_only_created_pod() {
     let deleted = Arc::new(Mutex::new(false));
     let seen = deleted.clone();
     let server = server(move |r| match (r.method.as_str(), r.path.as_str()) {
-        ("GET", "/pods") => ok(json!({"pods":[]})),
-        ("GET", "/network-volumes") => ok(volume_list()),
+        ("GET", "/network-volumes/v") => ok(volume()),
+        ("GET", "/pods?includeClusterPods=true") => ok(json!({"pods":[]})),
+
         ("POST", "/pods") => ok(json!({"id":"p","cost":2.0})),
         ("DELETE", "/pods/p") => {
             *seen.lock().unwrap() = true;
@@ -724,253 +569,14 @@ async fn actual_price_cap_terminates_only_created_pod() {
     fixture_keys(&app);
     app.config.max_price = 1.0;
     assert!(
-        app.up("", "small", false)
+        app.up("small", false)
             .await
             .unwrap_err()
             .to_string()
-            .contains("volume retained")
+            .contains("Pod terminated")
     );
     assert!(*deleted.lock().unwrap());
     assert!(app.state.pod_id.is_empty());
-}
-#[tokio::test]
-async fn down_only_deletes_managed_pod_and_verifies_volume() {
-    let deleted = Arc::new(Mutex::new(false));
-    let seen = deleted.clone();
-    let checked = Arc::new(Mutex::new(false));
-    let check = checked.clone();
-    let server = server(move |r| match (r.method.as_str(), r.path.as_str()) {
-        ("DELETE", "/pods/p") => {
-            *seen.lock().unwrap() = true;
-            response(204, Value::Null)
-        }
-        (_, "/pods/p") => {
-            if *seen.lock().unwrap() {
-                response(404, Value::Null)
-            } else {
-                ok(json!({"id":"p","mounts":{"network":[{"volumeId":"v","path":"/workspace"}]}}))
-            }
-        }
-        (_, "/network-volumes/v") => {
-            *check.lock().unwrap() = true;
-            ok(json!({"id":"v","name":"volume-test","size":50}))
-        }
-        _ => panic!("unexpected deletion/request"),
-    })
-    .await;
-    let dir = tempfile::tempdir().unwrap();
-    let mut app = app(dir.path(), &server);
-    app.state = State {
-        pod_id: "p".into(),
-        volume_id: "v".into(),
-        managed: true,
-        ..State::default()
-    };
-    app.down().await.unwrap();
-    assert!(*deleted.lock().unwrap());
-    assert!(*checked.lock().unwrap());
-    assert!(app.state.pod_id.is_empty());
-}
-#[tokio::test]
-async fn down_rejects_identity_mismatch() {
-    let server = server(|r| {
-        assert_eq!(r.method, "GET");
-        ok(json!({"id":"p","mounts":{"network":[{"volumeId":"other"}]}}))
-    })
-    .await;
-    let dir = tempfile::tempdir().unwrap();
-    let mut app = app(dir.path(), &server);
-    app.state = State {
-        pod_id: "p".into(),
-        volume_id: "v".into(),
-        managed: true,
-        ..State::default()
-    };
-    assert!(
-        app.down()
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("termination refused")
-    );
-}
-#[tokio::test]
-async fn volume_deletion_protects_managed_pods_attachments_and_confirmation() {
-    for mode in ["state", "attached", "confirmation"] {
-        let server = server(move |r| {
-            assert_eq!(r.method, "GET");
-            if r.path == "/network-volumes" {
-                ok(volume_list())
-            } else {
-                assert_eq!(mode, "attached");
-                assert_eq!(r.path, "/pods");
-                ok(json!({"pods":[{"id":"p","mounts":{"network":[{"volumeId":"v"}]}}]}))
-            }
-        })
-        .await;
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = app(dir.path(), &server);
-        app.config.volume = "v".into();
-        if mode == "state" {
-            app.state.pod_id = "p".into();
-            app.state.volume_id = "v".into();
-        }
-        let confirm = if mode == "confirmation" { "wrong" } else { "v" };
-        assert!(
-            dispatch(&mut app, &["volumes", "delete", "v", "--confirm", confirm])
-                .await
-                .is_err()
-        );
-    }
-}
-#[tokio::test]
-async fn deleting_the_configured_volume_requires_init_before_startup() {
-    for has_other in [false, true] {
-        let mut deleted = false;
-        let server = server(move |r| match (r.method.as_str(), r.path.as_str()) {
-            ("GET", "/network-volumes") => {
-                let mut value = if deleted {
-                    json!({"networkVolumes":[]})
-                } else {
-                    volume_list()
-                };
-                if has_other {
-                    value["networkVolumes"]
-                        .as_array_mut()
-                        .unwrap()
-                        .push(json!({"id":"other","name":"replacement"}));
-                }
-                ok(value)
-            }
-            ("GET", "/pods") => ok(json!({"pods":[]})),
-            ("DELETE", "/network-volumes/v") => {
-                assert!(!deleted);
-                deleted = true;
-                response(204, Value::Null)
-            }
-            _ => panic!("unexpected {} {}", r.method, r.path),
-        })
-        .await;
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = app(dir.path(), &server);
-        app.config.volume = "v".into();
-        app.save_config().unwrap();
-        fixture_keys(&app);
-        dispatch(&mut app, &["volumes", "delete", "v", "--confirm", "v"])
-            .await
-            .unwrap();
-        for args in [vec!["up"], vec!["deploy", MODEL_ALIAS], vec!["init"]] {
-            let error = dispatch(&mut app, &args).await.unwrap_err().to_string();
-            assert!(error.contains("fastgpu init --volume"), "{error}");
-            assert!(error.contains("fastgpu volumes create"), "{error}");
-        }
-        if has_other {
-            dispatch(&mut app, &["init", "--volume", "other"])
-                .await
-                .unwrap();
-            assert_eq!(App::load(dir.path()).unwrap().config.volume, "other");
-        }
-    }
-}
-
-#[tokio::test]
-async fn empty_volume_list_explains_creation_even_with_a_saved_selection() {
-    let server = server(|_| ok(json!({"networkVolumes":[]}))).await;
-    let dir = tempfile::tempdir().unwrap();
-    let mut app = app(dir.path(), &server);
-    for saved in ["", "removed-volume"] {
-        app.config.volume = saved.into();
-        for selector in ["", "missing-volume"] {
-            let error = app
-                .select_volume(&api(&server), selector)
-                .await
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains("no Network Volumes found on RunPod"));
-            assert!(error.contains("fastgpu volumes create workspace --size 50"));
-            assert!(error.contains("fastgpu init --volume workspace"));
-        }
-    }
-}
-
-#[tokio::test]
-async fn regions_lists_data_centers_with_storage_tiers_and_gpu_availability() {
-    let expected = json!([
-        {"id":"EU-RO-1","region":"EUROPE","networkVolumeTypes":["STANDARD"],
-         "gpuAvailability":[{"id":"NVIDIA GeForce RTX 3090","availability":"LOW"}]},
-        {"id":"US-TEST-1","region":"NORTH_AMERICA","networkVolumeTypes":[],
-         "gpuAvailability":[]}
-    ]);
-    let data_centers = expected.clone();
-    let server = server(move |r| {
-        assert_eq!(r.method, "GET");
-        assert_eq!(r.path, "/catalog/datacenters?include=GPU_AVAILABILITY");
-        ok(json!({"dataCenters":data_centers}))
-    })
-    .await;
-    let dir = tempfile::tempdir().unwrap();
-    let mut app = app(dir.path(), &server);
-    crate::output::OUTPUT
-        .scope(
-            std::cell::RefCell::new(crate::output::Output::default()),
-            async {
-                let result = dispatch(&mut app, &["regions"]).await;
-                let value = crate::output::envelope(&result);
-                assert_eq!(value["ok"], true, "{value}");
-                assert_eq!(value["data"], expected);
-                assert_eq!(value["output"], "");
-            },
-        )
-        .await;
-    assert!(!dir.path().join("lock").exists());
-    assert!(!dir.path().join("config.json").exists());
-    assert!(!dir.path().join("state.json").exists());
-}
-
-#[tokio::test]
-async fn volume_resize_cannot_shrink_and_explicit_create_works() {
-    let server = server(|r| {
-        if r.method == "GET" {
-            return ok(volume_list());
-        }
-        assert_eq!(r.method, "POST");
-        assert_eq!(r.path, "/network-volumes");
-        assert_eq!(r.body["size"], 100);
-        assert_eq!(
-            r.body["dataCenter"],
-            if r.body["name"] == "default" {
-                "EU-RO-1"
-            } else {
-                "TEST"
-            }
-        );
-        ok(json!({"id":"created"}))
-    })
-    .await;
-    let dir = tempfile::tempdir().unwrap();
-    let mut app = app(dir.path(), &server);
-    assert!(
-        dispatch(&mut app, &["volumes", "resize", "v", "49"])
-            .await
-            .is_err()
-    );
-    dispatch(&mut app, &["volumes", "create", "default", "--size", "100"])
-        .await
-        .unwrap();
-    dispatch(
-        &mut app,
-        &[
-            "volumes",
-            "create",
-            "test",
-            "--size",
-            "100",
-            "--datacenter",
-            "TEST",
-        ],
-    )
-    .await
-    .unwrap();
 }
 #[test]
 fn capacity_rejection_does_not_retry_ambiguous_errors() {
@@ -1024,15 +630,15 @@ fn paths_and_shell_quoting_round_trip() {
     );
 }
 #[test]
-fn persistent_paths_reject_symlink_escape() {
+fn contained_paths_reject_symlink_escape() {
     let root = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let file = root.path().join("my model.gguf");
     fs::write(&file, "GGUF").unwrap();
-    assert_eq!(persistent_path(root.path(), &file).unwrap(), file);
+    assert_eq!(contained_path(root.path(), &file).unwrap(), file);
     let link = root.path().join("escape");
     symlink(outside.path(), &link).unwrap();
-    assert!(persistent_path(root.path(), &link).is_err());
+    assert!(contained_path(root.path(), &link).is_err());
     for bad in [
         "/tmp/model.gguf",
         "/workspace/../root/model.gguf",
@@ -1131,7 +737,7 @@ fn preset_validation_and_model_names() {
         assert!(validate_deployment(&d).is_err());
     }
     assert!(valid_model("unknown").is_err());
-    assert_eq!(default_model_name("/workspace/My Model.gguf"), "my-model");
+    assert_eq!(default_model_name("/home/gpu/My Model.gguf"), "my-model");
     assert_eq!(default_model_name("..."), "model");
 }
 #[test]
@@ -1139,7 +745,7 @@ fn engine_commands_keep_target_alias_and_loopback() {
     for engine in ["llama.cpp", "ollama", "vllm"] {
         let mut d = deployment();
         d.engine = engine.into();
-        d.target = "/workspace/file with spaces.gguf".into();
+        d.target = "/home/gpu/file with spaces.gguf".into();
         d.tokenizer = "org/base".into();
         let (name, args) = engine_command(&d);
         if engine == "ollama" {
@@ -1181,32 +787,6 @@ async fn readiness_requires_alias_and_ollama_loaded_model() {
     assert!(ready_model(&server.url, &d).await.is_err());
     *loaded.lock().unwrap() = true;
     ready_model(&server.url, &d).await.unwrap();
-}
-#[test]
-fn info_omits_credential_containers_and_ssh_uses_gpu_identity() {
-    let raw = json!({"id":"pod","gpu":{"memory":64},"env":{"TOKEN":"secret"},"args":"--token secret","registry":{"password":"secret"}});
-    let value = public_pod_details(&raw).to_string();
-    assert!(!value.contains("secret"));
-    assert!(value.contains("memory"));
-    let dir = tempfile::tempdir().unwrap();
-    let app = App::load(&dir.path().join("profile with spaces")).unwrap();
-    let mut pod:Pod=serde_json::from_value(json!({"id":"test","status":"RUNNING","ssh":{"direct":{"host":"203.0.113.10","port":22022,"username":"root"}}})).unwrap();
-    let commands = app.connections(&pod, 8081, 8080).unwrap();
-    assert_eq!(commands["tcp"], "203.0.113.10:22022");
-    assert!(commands["ssh"].contains("gpu@203.0.113.10"));
-    assert!(commands["tunnel_tcp"].contains("127.0.0.1:8081:127.0.0.1:8080"));
-    assert!(
-        fs::read_to_string(app.dir.join("ssh_config"))
-            .unwrap()
-            .contains("User gpu")
-    );
-    pod.status = "EXITED".into();
-    assert!(
-        !app.connections(&pod, 8081, 8080)
-            .unwrap()
-            .contains_key("ssh")
-    );
-    assert!(app.connections(&pod, 0, 8080).is_err());
 }
 #[tokio::test]
 async fn preset_downloads_resume_restart_verify_and_reuse() {
@@ -1275,87 +855,6 @@ async fn preset_downloads_resume_restart_verify_and_reuse() {
             assert!(download_model(dir.path(), &model).await.is_err());
         }
     }
-}
-#[test]
-fn model_list_targets_exclude_partial_cache_and_symlinks() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let managed = root.join(".gpu/models");
-    let custom = root.join("models/my model's weights.gguf");
-    let copy = root
-        .join("models")
-        .join(&preset(MODEL_ALIAS).unwrap().files[0].file);
-    let mut files = vec![
-        custom.clone(),
-        copy.clone(),
-        managed.join("incomplete.gguf.partial"),
-        managed.join("cached.gguf.verified.json"),
-    ];
-    for alias in preset_aliases() {
-        files.extend(
-            preset(alias)
-                .unwrap()
-                .files
-                .iter()
-                .map(|file| managed.join(&file.file)),
-        );
-    }
-    for file in files {
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, "GGUF").unwrap();
-    }
-    let outside = tempfile::tempdir().unwrap();
-    symlink(outside.path(), root.join("external")).unwrap();
-    symlink(&custom, managed.join("linked.gguf")).unwrap();
-    let mut out = Vec::new();
-    list_models(&mut out, root, root).unwrap();
-    let text = String::from_utf8(out).unwrap();
-    for target in [
-        quote(&custom.to_string_lossy()),
-        quote(&copy.to_string_lossy()),
-    ]
-    .into_iter()
-    .chain(preset_aliases().map(str::to_string))
-    {
-        assert!(text.contains(&target));
-    }
-    for hidden in [".partial", ".verified.json", "linked.gguf"] {
-        assert!(!text.contains(hidden));
-    }
-    assert_eq!(text.matches("qwen4-35b-a3b").count(), 1);
-    assert!(!text.contains("-00002-of-00003.gguf"));
-    let last = managed.join(&preset("qwen4-35b-a3b").unwrap().files[2].file);
-    fs::remove_file(&last).unwrap();
-    let mut incomplete = Vec::new();
-    list_models(&mut incomplete, root, &managed).unwrap();
-    assert!(
-        !String::from_utf8(incomplete)
-            .unwrap()
-            .contains("qwen4-35b-a3b")
-    );
-    symlink(&custom, last).unwrap();
-    let mut incomplete = Vec::new();
-    list_models(&mut incomplete, root, &managed).unwrap();
-    assert!(
-        !String::from_utf8(incomplete)
-            .unwrap()
-            .contains("qwen4-35b-a3b")
-    );
-    let mut out = Vec::new();
-    list_models(&mut out, root, &managed).unwrap();
-    assert!(
-        !String::from_utf8(out)
-            .unwrap()
-            .contains(&quote(&custom.to_string_lossy()))
-    );
-    assert!(list_models(&mut Vec::new(), root, &root.join("external")).is_err());
-    let mut out = Vec::new();
-    list_models(&mut out, outside.path(), outside.path()).unwrap();
-    assert!(
-        String::from_utf8(out)
-            .unwrap()
-            .contains("No GGUF models found")
-    );
 }
 #[tokio::test]
 async fn subprocess_exit_status_is_preserved() {
@@ -1434,20 +933,20 @@ fn selected_fixture(dir: &Path) {
     let mut app = App::load(&dir.join("profile")).unwrap();
     app.state = State {
         pod_id: "p".into(),
-        volume_id: "v".into(),
         managed: true,
         ..State::default()
     };
     app.save_state().unwrap();
 }
 fn running_pod() -> Value {
-    json!({"id":"p","status":"RUNNING","ssh":{"direct":{"host":"203.0.113.10","port":22022}},"mounts":{"network":[{"volumeId":"v"}]}})
+    json!({"id":"p","status":"RUNNING","mounts":{"network":[{"volumeId":"v","path":DATA_DIR}]},"ssh":{"direct":{"host":"203.0.113.10","port":22022}}})
 }
 #[tokio::test]
 async fn startup_creates_a_pod_without_preparing_models() {
     let server = server(|r| match (r.method.as_str(), r.path.as_str()) {
-        ("GET", "/pods") => ok(json!({"pods":[]})),
-        ("GET", "/network-volumes") => ok(volume_list()),
+        ("GET", "/network-volumes/v") => ok(volume()),
+        ("GET", "/pods?includeClusterPods=true") => ok(json!({"pods":[]})),
+
         ("GET", path) if path.starts_with("/catalog/gpus?") => ok(catalog()),
         ("POST", "/pods") | ("GET", "/pods/p") => ok(running_pod()),
         _ => panic!("unexpected {} {}", r.method, r.path),
@@ -1455,13 +954,14 @@ async fn startup_creates_a_pod_without_preparing_models() {
     .await;
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().join("profile");
-    let app = App::load(&profile).unwrap();
+    let mut app = App::load(&profile).unwrap();
+    app.config.volume = "v".into();
     app.save_config().unwrap();
     fixture_keys(&app);
     stub_program(
         dir.path(),
         "ssh",
-        "printf '%s\\n' \"$@\" >> \"$FASTGPU_TEST_CAPTURE\"\nfor arg do case \"$arg\" in *--version*) echo 'fastgpu version 0.3.1';; esac; done",
+        "printf '%s\\n' \"$@\" >> \"$FASTGPU_TEST_CAPTURE\"\nfor arg do case \"$arg\" in *--version*) echo 'fastgpu version 0.5.0';; esac; done",
     );
     let output = fixture_cli(dir.path(), &server, &["up"]).await;
     assert!(output.status.success(), "{output:?}");
@@ -1469,83 +969,6 @@ async fn startup_creates_a_pod_without_preparing_models() {
     let captured = fs::read_to_string(dir.path().join("arguments")).unwrap();
     assert!(captured.contains("/run/gpu/ready"));
     assert!(!captured.contains("prepare"), "{captured}");
-}
-
-#[tokio::test]
-async fn startup_resumes_and_reuses_selected_pod_without_preparing_models() {
-    for initial in ["RUNNING", "EXITED"] {
-        let mut status = initial;
-        let starts = Arc::new(Mutex::new(0));
-        let count = starts.clone();
-        let server = server(move |r| {
-            if r.method == "POST" {
-                assert_eq!(r.path, "/pods/p/action");
-                assert_eq!(r.body["action"], "start");
-                *count.lock().unwrap() += 1;
-                status = "RUNNING";
-                return response(204, Value::Null);
-            }
-            assert_eq!(r.path, "/pods/p");
-            let mut pod = running_pod();
-            pod["status"] = json!(status);
-            ok(pod)
-        })
-        .await;
-        let dir = tempfile::tempdir().unwrap();
-        selected_fixture(dir.path());
-        stub_program(
-            dir.path(),
-            "ssh",
-            "printf '%s\\n' \"$@\" >> \"$FASTGPU_TEST_CAPTURE\"\nfor arg do case \"$arg\" in *--version*) echo 'fastgpu version 0.3.1';; esac; done",
-        );
-        for args in [vec!["up"], vec!["up", "--small", "--skip-model"]] {
-            let output = fixture_cli(dir.path(), &server, &args).await;
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert!(String::from_utf8_lossy(&output.stderr).contains("already exists"));
-        }
-        let captured = fs::read_to_string(dir.path().join("arguments")).unwrap();
-        assert!(!captured.contains("prepare"), "{captured}");
-        assert_eq!(
-            *starts.lock().unwrap(),
-            if initial == "EXITED" { 1 } else { 0 }
-        );
-    }
-}
-#[tokio::test]
-async fn stop_and_down_checkpoint_vscode_before_releasing_compute() {
-    for command in ["stop", "down"] {
-        let dir = tempfile::tempdir().unwrap();
-        selected_fixture(dir.path());
-        stub_program(
-            dir.path(),
-            "ssh",
-            "printf '%s\\n' \"$@\" >> \"$FASTGPU_TEST_CAPTURE\"",
-        );
-        let captured = dir.path().join("arguments");
-        let mut deleted = false;
-        let server = server(move |r| match (r.method.as_str(), r.path.as_str()) {
-            ("GET", "/pods/p") if deleted => response(404, Value::Null),
-            ("GET", "/pods/p") => ok(running_pod()),
-            ("POST", "/pods/p/action") | ("DELETE", "/pods/p") => {
-                assert!(
-                    fs::read_to_string(&captured)
-                        .unwrap()
-                        .contains("fastgpu-vscode")
-                );
-                deleted = true;
-                response(204, Value::Null)
-            }
-            ("GET", "/network-volumes/v") => ok(json!({"id":"v"})),
-            _ => panic!("unexpected {} {}", r.method, r.path),
-        })
-        .await;
-        let output = fixture_cli(dir.path(), &server, &[command]).await;
-        assert!(output.status.success(), "{output:?}");
-    }
 }
 
 #[tokio::test]
@@ -1559,7 +982,6 @@ async fn code_opens_home_or_project_preserving_ssh_config() {
         ("", "/home/gpu"),
         ("projects/demo", "/home/gpu/projects/demo"),
         ("home:project with spaces", "/home/gpu/project with spaces"),
-        ("vol:projects/demo", "/workspace/projects/demo"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         selected_fixture(dir.path());
@@ -1614,8 +1036,8 @@ async fn shell_propagates_status_and_transfer_preserves_arguments() {
         &server,
         &[
             "shell",
-            "--cwd",
             "home:project with spaces",
+            "--",
             "python",
             "-c",
             "print('hello')",
@@ -1669,69 +1091,6 @@ async fn shell_propagates_status_and_transfer_preserves_arguments() {
 }
 
 #[tokio::test]
-async fn model_commands_check_worker_before_passing_arguments() {
-    let server = server(|r| {
-        assert_eq!(r.path, "/pods/p");
-        ok(running_pod())
-    })
-    .await;
-    let dir = tempfile::tempdir().unwrap();
-    selected_fixture(dir.path());
-    for version in ["0.2.1", VERSION] {
-        stub_program(
-            dir.path(),
-            "ssh",
-            &format!(
-                "for arg do case \"$arg\" in *--version*) echo 'fastgpu version {version}'; exit 0;; esac; done\nprintf '%s\\n' \"$@\" > \"$FASTGPU_TEST_CAPTURE\""
-            ),
-        );
-        for (args, expected) in [
-            (vec!["model", "list"], MODEL_DIR),
-            (
-                vec!["model", "list", "vol:my models"],
-                "/workspace/my models",
-            ),
-            (vec!["model", "pull", MODEL_ALIAS], MODEL_ALIAS),
-        ] {
-            let output = fixture_cli(dir.path(), &server, &args).await;
-            if version == VERSION {
-                assert!(output.status.success());
-                let captured = fs::read_to_string(dir.path().join("arguments")).unwrap();
-                assert!(captured.contains(expected));
-            } else {
-                assert!(!output.status.success());
-                assert!(
-                    String::from_utf8_lossy(&output.stderr).contains("remote CLI version mismatch")
-                );
-                assert!(!dir.path().join("arguments").exists());
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn recovery_requires_absent_pending_pod_and_keeps_selected_state() {
-    for exists in [false, true] {
-        let server = server(move |r| {
-            assert_eq!(r.method, "GET");
-            assert_eq!(r.path, "/pods");
-            ok(json!({"pods": if exists { vec![json!({"id":"p","name":"gpu-pending"})] } else { vec![] }}))
-        }).await;
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = app(dir.path(), &server);
-        app.state.pending_name = "gpu-pending".into();
-        app.state.volume_id = "v".into();
-        dispatch(&mut app, &["recover"]).await.unwrap();
-        assert_eq!(app.state.pending_name, "gpu-pending");
-        let result = dispatch(&mut app, &["recover", "--clear"]).await;
-        assert_eq!(result.is_err(), exists);
-        assert_eq!(app.state.pending_name.is_empty(), !exists);
-        app.state.pod_id = "p".into();
-        assert!(dispatch(&mut app, &["recover", "--clear"]).await.is_err());
-        assert_eq!(app.state.pod_id, "p");
-    }
-}
-#[tokio::test]
 async fn cancelled_subprocess_is_killed() {
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("pid");
@@ -1762,4 +1121,586 @@ async fn cancelled_subprocess_is_killed() {
     })
     .await
     .unwrap();
+}
+
+#[test]
+fn public_commands_are_limited_to_the_requested_set() {
+    let root = Cli::command();
+    let mut names: Vec<_> = root
+        .get_subcommands()
+        .filter(|c| !c.is_hide_set())
+        .map(|c| c.get_name())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "balance", "clone", "code", "config", "deploy", "down", "init", "pull", "push",
+            "shell", "status", "undeploy", "up", "venv", "volume"
+        ]
+    );
+    for removed in [
+        "models", "volumes", "pods", "use", "stop", "recover", "model", "tunnel", "logs", "doctor",
+        "cost", "regions", "info", "connect",
+    ] {
+        assert!(Cli::try_parse_from(["fastgpu", removed]).is_err());
+    }
+    let cli = Cli::try_parse_from([
+        "fastgpu", "shell", "my-repo", "--", "python", "-c", "print(1)", "--help",
+    ])
+    .unwrap();
+    match cli.command.unwrap() {
+        Commands::Shell {
+            directory, command, ..
+        } => {
+            assert_eq!(directory.as_deref(), Some("my-repo"));
+            assert_eq!(command, ["python", "-c", "print(1)", "--help"]);
+        }
+        _ => panic!(),
+    }
+}
+
+#[test]
+fn environment_values_are_literal_and_errors_do_not_expose_values() {
+    use crate::environment::parse_environment;
+    let env = parse_environment("# comment\nHF_TOKEN='example token'\nEMPTY=\nexport TEXT=\"$(touch /tmp/injected) # literal\"\nURL=https://example.invalid/?a=b\nHF_TOKEN=last\n").unwrap();
+    assert_eq!(env["HF_TOKEN"], "last");
+    assert_eq!(env["EMPTY"], "");
+    assert_eq!(env["TEXT"], "$(touch /tmp/injected) # literal");
+    assert_eq!(env["URL"], "https://example.invalid/?a=b");
+    for line in [
+        "1BAD=private-value",
+        "BAD-NAME=private-value",
+        "private-value",
+        "TOKEN='private-value",
+        "HOME=private-value",
+        "PUBLIC_KEY=private-value",
+    ] {
+        let error = parse_environment(line).unwrap_err().to_string();
+        assert!(!error.contains("private-value"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn json_init_creates_private_environment_and_config_never_prints_values() {
+    let server = server(|r| {
+        assert_eq!(r.path, "/network-volumes");
+        ok(json!({"networkVolumes":[volume()]}))
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), &server);
+    fixture_keys(&app);
+    crate::output::OUTPUT
+        .scope(
+            std::cell::RefCell::new(crate::output::Output::default()),
+            async {
+                dispatch(&mut app, &["init"]).await.unwrap();
+                let path = dir.path().join("pod.env");
+                assert_eq!(
+                    fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+                atomic_file(&path, b"HF_TOKEN=private-value\n").unwrap();
+                let result = dispatch(&mut app, &["config"]).await;
+                let value = crate::output::envelope(&result);
+                assert!(!value.to_string().contains("private-value"));
+                assert_eq!(value["data"]["container_disk_gb"], 200);
+                assert_eq!(value["data"]["volume"], "v");
+                dispatch(&mut app, &["init"]).await.unwrap();
+                assert_eq!(
+                    fs::read_to_string(&path).unwrap(),
+                    "HF_TOKEN=private-value\n"
+                );
+                let result = dispatch(&mut app, &["venv"]).await;
+                assert_eq!(
+                    crate::output::envelope(&result)["error"]["code"],
+                    "INVALID_ARGUMENT"
+                );
+            },
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn startup_mounts_the_volume_and_passes_the_container_disk_and_environment() {
+    for disk in [200, 320] {
+        let server = server(move |r| match (r.method.as_str(), r.path.as_str()) {
+            ("GET", "/network-volumes/v") => ok(volume()),
+            ("GET", "/pods?includeClusterPods=true") => ok(json!({"pods":[]})),
+            ("GET", path) if path.starts_with("/catalog/gpus?") => ok(catalog()),
+            ("POST", "/pods") => {
+                assert_eq!(r.body["disk"], disk);
+                assert_eq!(r.body["env"]["CUSTOM_VALUE"], "literal $value");
+                assert!(r.body["env"].get("RUNPOD_API_KEY").is_none());
+                assert_eq!(
+                    r.body["mounts"],
+                    json!({"network":[{"volumeId":"v","path":"/home/gpu/data"}]})
+                );
+                assert_eq!(r.body["gpu"]["count"], 1);
+                assert_eq!(r.body["dataCenterIds"], json!(["TEST"]));
+                ok(running_pod())
+            }
+            ("GET", "/pods/p") => ok(running_pod()),
+            _ => panic!("unexpected {} {}", r.method, r.path),
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let mut app = App::load(&profile).unwrap();
+        app.config.volume = "v".into();
+        app.save_config().unwrap();
+        fixture_keys(&app);
+        atomic_file(&profile.join("pod.env"), b"CUSTOM_VALUE='literal $value'\n").unwrap();
+        stub_program(dir.path(), "ssh", "exit 0");
+        let mut args = vec!["up"];
+        if disk == 320 {
+            args.extend(["--disk", "320"]);
+        }
+        let output = fixture_cli(dir.path(), &server, &args).await;
+        assert!(output.status.success(), "{output:?}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("literal $value"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("literal $value"));
+    }
+}
+
+#[tokio::test]
+async fn uncertain_creation_cannot_create_a_second_pod_until_down() {
+    let posts = Arc::new(Mutex::new(0));
+    let seen = posts.clone();
+    let server = server(move |r| match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/network-volumes/v") => ok(volume()),
+        ("GET", "/pods?includeClusterPods=true") => ok(json!({"pods":[]})),
+        ("POST", "/pods") => {
+            *seen.lock().unwrap() += 1;
+            response(503, json!({}))
+        }
+        ("GET", path) if path.starts_with("/catalog/gpus?") => ok(catalog()),
+        _ => panic!("unexpected request"),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), &server);
+    fixture_keys(&app);
+    assert!(app.up("small", false).await.is_err());
+    assert!(!app.state.pending_name.is_empty());
+    assert!(
+        app.up("small", false)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("uncertain")
+    );
+    assert_eq!(*posts.lock().unwrap(), 1);
+    app.down().await.unwrap();
+    assert!(app.state.pending_name.is_empty());
+}
+
+#[tokio::test]
+async fn up_also_refuses_the_selected_pod_and_unmanaged_names() {
+    for status in ["RUNNING", "EXITED", "CREATED"] {
+        let server = server(move |r| {
+            assert_eq!(r.path, "/pods?includeClusterPods=true");
+            assert_eq!(r.method, "GET");
+            ok(json!({"pods":[{"id":"p","name":"user-created","status":status}]}))
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path(), &server);
+        app.state.pod_id = "p".into();
+        assert!(
+            app.up("small", false)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("already active")
+        );
+        assert!(
+            app.up("small", true)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("already active")
+        );
+    }
+}
+
+#[tokio::test]
+async fn down_deletes_every_pod_across_pages_without_local_state() {
+    let deleted = Arc::new(Mutex::new(Vec::new()));
+    let seen = deleted.clone();
+    let server = server(move |r| match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/pods?includeClusterPods=true") => ok(json!({"pods":[{"id":"first","name":"user-created"}],"pagination":{"hasNextPage":true,"nextCursor":"next"}})),
+        ("GET", "/pods?includeClusterPods=true&cursor=next") => ok(json!({"pods":[{"id":"second","status":"EXITED"}]})),
+        ("DELETE", path) => { seen.lock().unwrap().push(path.to_string()); response(204, Value::Null) },
+        ("GET", "/pods/first" | "/pods/second") => response(404, Value::Null),
+        _ => panic!("unexpected request"),
+    }).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), &server);
+    app.down().await.unwrap();
+    assert_eq!(*deleted.lock().unwrap(), ["/pods/first", "/pods/second"]);
+    assert!(App::load(dir.path()).unwrap().state.pod_id.is_empty());
+}
+
+#[tokio::test]
+async fn down_attempts_remaining_pods_after_a_deletion_failure_and_keeps_state() {
+    let deleted = Arc::new(Mutex::new(Vec::new()));
+    let seen = deleted.clone();
+    let server = server(move |r| match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/pods?includeClusterPods=true") => {
+            ok(json!({"pods":[{"id":"first"},{"id":"second"}]}))
+        }
+        ("DELETE", path) => {
+            seen.lock().unwrap().push(path.to_string());
+            response(if path.ends_with("first") { 403 } else { 204 }, Value::Null)
+        }
+        ("GET", "/pods/second") => response(404, Value::Null),
+        _ => panic!("unexpected request"),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), &server);
+    app.state.pod_id = "first".into();
+    app.save_state().unwrap();
+    assert!(
+        app.down()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("could not terminate all Pods")
+    );
+    assert_eq!(*deleted.lock().unwrap(), ["/pods/first", "/pods/second"]);
+    assert_eq!(App::load(dir.path()).unwrap().state.pod_id, "first");
+}
+
+#[test]
+fn clone_urls_keep_credentials_local_and_resolve_repository_names() {
+    use crate::clone::repository_name;
+    for url in [
+        "https://github.com/example/my-repo.git",
+        "git@github.com:example/my-repo.git",
+        "ssh://git@example.invalid:2222/example/my-repo.git/",
+    ] {
+        assert_eq!(repository_name(url).unwrap(), "my-repo");
+    }
+    for url in [
+        "https://user:token@example.invalid/repo.git",
+        "https://example.invalid/repo.git?token=secret",
+        "file:///tmp/repo",
+        "-option:repo",
+        "helper::team/repo",
+        "git@example.invalid:../..",
+        "https://example.invalid/.git",
+        "ssh://example.invalid/repo\n",
+    ] {
+        assert!(repository_name(url).is_err(), "{url}");
+    }
+}
+
+#[tokio::test]
+async fn status_lists_account_pods_even_without_a_selected_pod_and_omits_secrets() {
+    let server = server(|r| {
+        assert_eq!(r.path, "/pods?includeClusterPods=true");
+        ok(json!({"pods":[{"id":"foreign","env":{"TOKEN":"private-value"},"registry":{"password":"private-value"}}]}))
+    }).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), &server);
+    crate::output::OUTPUT
+        .scope(
+            std::cell::RefCell::new(crate::output::Output::default()),
+            async {
+                let result = dispatch(&mut app, &["status"]).await;
+                let value = crate::output::envelope(&result);
+                assert_eq!(value["data"]["pods"][0]["id"], "foreign");
+                assert!(!value.to_string().contains("private-value"));
+            },
+        )
+        .await;
+    assert!(!dir.path().join("state.json").exists());
+}
+
+#[tokio::test]
+async fn clone_transfers_a_real_repository_without_copying_local_credentials() {
+    for populated in [false, true] {
+        let server = server(|r| {
+            assert_eq!(r.path, "/pods/p");
+            ok(running_pod())
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        selected_fixture(dir.path());
+        let source = dir.path().join("source");
+        fs::create_dir(&source).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("/usr/bin/git")
+                .arg("-C")
+                .arg(&source)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        git(&["init", "-b", "main"]);
+        if populated {
+            fs::write(source.join("README.md"), "fixture repository\n").unwrap();
+            git(&["add", "README.md"]);
+            git(&[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-m",
+                "Fixture",
+            ]);
+            git(&["branch", "feature"]);
+            git(&["tag", "v1"]);
+        }
+        fs::write(
+            dir.path().join(".git-credentials"),
+            "private-local-credential",
+        )
+        .unwrap();
+        let pod_home = dir.path().join("pod-home");
+        fs::create_dir(&pod_home).unwrap();
+        stub_program(
+            dir.path(),
+            "git",
+            &format!(
+                "if [ \"$1\" = clone ]; then\n test -f \"$HOME/.git-credentials\" || exit 80\n printf authenticated > \"$HOME/authenticated\"\n exec /usr/bin/git clone --bare --template= -- {} \"$6\"\nfi\nexec /usr/bin/git \"$@\"",
+                quote(source.to_str().unwrap())
+            ),
+        );
+        // Execute the SSH command locally against an isolated mock Pod filesystem.
+        stub_program(
+            dir.path(),
+            "ssh",
+            &format!(
+                "exec python3 -c {} \"$@\"",
+                quote(&format!(
+                    "import os,subprocess,sys\ncommand=sys.argv[-1].replace('/home/gpu', {})\nenv=os.environ.copy()\nenv['PATH']='/usr/bin:/bin'\nsys.exit(subprocess.call(['bash','-c',command],env=env))",
+                    serde_json::to_string(pod_home.to_str().unwrap()).unwrap()
+                ))
+            ),
+        );
+        stub_program(
+            dir.path(),
+            "rsync",
+            r#"exec python3 -c 'import os,shutil,sys; source,dest=sys.argv[-2:]; shutil.copy2(source,dest.split(":",1)[1].replace("/home/gpu",os.path.join(os.environ["HOME"],"pod-home")))' "$@""#,
+        );
+        let output = fixture_cli(
+            dir.path(),
+            &server,
+            &["clone", "git@example.invalid:team/my-repo.git"],
+        )
+        .await;
+        assert!(output.status.success(), "{output:?}");
+        let checkout = pod_home.join("my-repo");
+        let output = std::process::Command::new("/usr/bin/git")
+            .arg("-C")
+            .arg(&checkout)
+            .args(["remote", "get-url", "origin"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "git@example.invalid:team/my-repo.git"
+        );
+        assert!(dir.path().join("authenticated").exists());
+        assert!(!pod_home.join(".git-credentials").exists());
+        if populated {
+            assert_eq!(
+                fs::read_to_string(checkout.join("README.md")).unwrap(),
+                "fixture repository\n"
+            );
+            let refs = std::process::Command::new("/usr/bin/git")
+                .arg("-C")
+                .arg(&checkout)
+                .args(["show-ref"])
+                .output()
+                .unwrap();
+            let refs = String::from_utf8_lossy(&refs.stdout);
+            assert!(refs.contains("refs/remotes/origin/feature"));
+            assert!(refs.contains("refs/tags/v1"));
+        }
+        let output = fixture_cli(
+            dir.path(),
+            &server,
+            &["clone", "git@example.invalid:team/my-repo.git"],
+        )
+        .await;
+        assert!(!output.status.success());
+        assert_eq!(
+            std::process::Command::new("/usr/bin/git")
+                .arg("-C")
+                .arg(&checkout)
+                .args(["rev-parse", "--is-inside-work-tree"])
+                .output()
+                .unwrap()
+                .stdout,
+            b"true\n"
+        );
+    }
+}
+
+#[tokio::test]
+async fn deploy_reuses_the_single_selected_pod_and_keeps_model_presets() {
+    let server = server(|r| match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/pods?includeClusterPods=true") => ok(json!({"pods":[{"id":"p","status":"RUNNING","dataCenterId":null,"ssh":{"direct":null},"gpu":{"memory":31.5}}]})),
+        ("GET", "/pods/p") => ok(running_pod()),
+        ("GET", "/health") => ok(json!({"status":"ok"})),
+        ("GET", "/v1/models") => ok(json!({"data":[{"id":"qwen3.8-27b"}]})),
+        _ => panic!(
+            "deploy must not create another Pod: {} {}",
+            r.method, r.path
+        ),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    selected_fixture(dir.path());
+    let mut app = App::load(&dir.path().join("profile")).unwrap();
+    app.config.volume = "v".into();
+    app.config.local_port = reqwest::Url::parse(&server.url)
+        .unwrap()
+        .port()
+        .unwrap()
+        .into();
+    app.state.tunnel_port = app.config.local_port;
+    app.save_config().unwrap();
+    app.save_state().unwrap();
+    stub_program(
+        dir.path(),
+        "ssh",
+        r#"
+printf '%s\n' "$@" >> "$FASTGPU_TEST_CAPTURE"
+for arg do case "$arg" in *--version*) echo 'fastgpu version 0.5.0'; exit 0;; esac; done
+cat >/dev/null
+"#,
+    );
+    let output = fixture_cli(
+        dir.path(),
+        &server,
+        &["deploy", MODEL_ALIAS, "--context", "4096"],
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    let captured = fs::read_to_string(dir.path().join("arguments")).unwrap();
+    assert!(captured.contains("deploy"));
+    assert!(captured.contains("ready"));
+    assert!(captured.contains("-O\ncheck"));
+    assert_eq!(App::load(&app.dir).unwrap().state.pod_id, "p");
+}
+
+#[tokio::test]
+async fn deploy_refuses_foreign_or_multiple_pods() {
+    for pods in [json!([{"id":"other"}]), json!([{"id":"p"},{"id":"other"}])] {
+        let server = server(move |r| {
+            assert_eq!(r.method, "GET");
+            assert_eq!(r.path, "/pods?includeClusterPods=true");
+            ok(json!({"pods":pods}))
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path(), &server);
+        app.state.pod_id = "p".into();
+        assert!(
+            dispatch(&mut app, &["deploy"])
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("single Pod")
+        );
+    }
+}
+
+#[tokio::test]
+async fn creation_errors_redact_pod_environment_values() {
+    let server = server(|_| {
+        response(
+            422,
+            json!({"detail":"invalid value beginning with private-env"}),
+        )
+    })
+    .await;
+    let error = api(&server)
+        .request(
+            Method::POST,
+            "/pods",
+            Some(&json!({"env":{"TOKEN":"private-env-value"}})),
+        )
+        .await
+        .unwrap_err();
+    assert!(is_status(&error, 422));
+    assert!(!error.to_string().contains("private-env"));
+}
+
+#[tokio::test]
+async fn volume_workflow_creates_selects_and_deletes_only_with_confirmation() {
+    let mut created = false;
+    let mut attached = true;
+    let server = server(move |r| match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/network-volumes") => {
+            ok(json!({"networkVolumes": if created {vec![volume()]} else {vec![]}}))
+        }
+        ("POST", "/network-volumes") => {
+            assert_eq!(
+                r.body,
+                json!({"name":"model-cache","size":100,"type":"STANDARD","dataCenter":"EU-RO-1"})
+            );
+            created = true;
+            ok(volume())
+        }
+        ("GET", "/pods?includeClusterPods=true") => {
+            let pods = if attached {
+                vec![running_pod()]
+            } else {
+                vec![]
+            };
+            attached = false;
+            ok(json!({"pods":pods}))
+        }
+        ("DELETE", "/network-volumes/v") => {
+            assert!(!attached && created);
+            created = false;
+            response(204, Value::Null)
+        }
+        _ => panic!("unexpected volume request"),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), &server);
+    app.config.volume.clear();
+    fixture_keys(&app);
+    let error = dispatch(&mut app, &["init"]).await.unwrap_err();
+    assert!(error.to_string().contains("fastgpu volume create"));
+    dispatch(
+        &mut app,
+        &["volume", "create", "model-cache", "--size", "100"],
+    )
+    .await
+    .unwrap();
+    dispatch(&mut app, &["volume", "list"]).await.unwrap();
+    dispatch(&mut app, &["init", "--volume", "model-cache"])
+        .await
+        .unwrap();
+    assert_eq!(App::load(dir.path()).unwrap().config.volume, "v");
+    for id in ["wrong", "v"] {
+        assert!(
+            dispatch(
+                &mut app,
+                &["volume", "delete", "model-cache", "--confirm", id]
+            )
+            .await
+            .is_err()
+        );
+    }
+    dispatch(
+        &mut app,
+        &["volume", "delete", "model-cache", "--confirm", "v"],
+    )
+    .await
+    .unwrap();
+    assert!(App::load(dir.path()).unwrap().config.volume.is_empty());
 }

@@ -1,81 +1,24 @@
 use crate::{
-    api::{Api, Gpu, Pod, Volume, eligible, escape, is_status, resolve_volume, size_offers},
-    config::{App, State, WORKSPACE, print_json, random_name},
+    api::{Api, ApiError, Gpu, Pod, Volume, eligible, escape, is_status, no_capacity, size_offers},
+    config::{App, DATA_DIR, State, print_json, random_name},
 };
 use anyhow::{Context, Result, bail};
 use reqwest::Method;
 use serde_json::json;
-use std::{
-    fs,
-    io::{self, IsTerminal, Write},
-    time::Duration,
-};
+use std::{fs, time::Duration};
 
-pub fn choose(labels: &[String]) -> Result<usize> {
-    if crate::output::enabled() || !io::stdin().is_terminal() {
-        return Err(crate::output::failure(
-            "INVALID_ARGUMENT",
-            2,
-            "ambiguous selection without a terminal: specify an ID or path",
-        )
-        .into());
-    }
-    for (i, label) in labels.iter().enumerate() {
-        eprintln!("{}) {label}", i + 1);
-    }
-    eprint!("Selection: ");
-    io::stderr().flush()?;
-    let mut line = String::new();
-    io::stdin().read_line(&mut line)?;
-    let index: usize = line.trim().parse().context("invalid selection")?;
-    if index == 0 || index > labels.len() {
-        bail!("invalid selection");
-    }
-    Ok(index - 1)
-}
-pub fn mounted(pod: &Pod, id: &str) -> bool {
-    pod.mounts.network.iter().any(|m| m.volume_id == id)
-}
 pub fn capacity_rejected(error: &anyhow::Error) -> bool {
-    let text = format!("{error:#}").to_lowercase();
-    is_status(error, 400)
-        && (text.contains("capacity") || text.contains("no longer any instances available"))
+    error
+        .downcast_ref::<ApiError>()
+        .is_some_and(|e| e.status == 400 && no_capacity(&e.detail))
 }
+
 impl App {
-    pub async fn select_volume(&self, api: &Api, selector: &str) -> Result<Volume> {
-        let volumes = api.volumes().await?;
-        if volumes.is_empty() {
-            bail!(
-                "no Network Volumes found on RunPod; create one with 'fastgpu volumes create workspace --size 50', then run 'fastgpu init --volume workspace'"
-            );
-        }
-        let selector = if selector.is_empty() {
-            &self.config.volume
-        } else {
-            selector
-        };
-        if !selector.is_empty() {
-            return resolve_volume(&volumes, selector).context(
-                "run 'fastgpu init --volume ID_OR_NAME' to select an existing Network Volume (see 'fastgpu volumes list'), or create one with 'fastgpu volumes create workspace --size 50', then run 'fastgpu init --volume workspace'",
-            );
-        }
-        match volumes.as_slice() {
-            [volume] => Ok(volume.clone()),
-            _ => {
-                let labels: Vec<_> = volumes
-                    .iter()
-                    .map(|v| format!("{} ({}) — {} GB, {}", v.name, v.id, v.size, v.data_center))
-                    .collect();
-                Ok(volumes[choose(&labels)?].clone())
-            }
-        }
-    }
     async fn offers(&self, api: &Api, volume: &Volume, size: &str) -> Result<Vec<Gpu>> {
         let value = api.request(Method::GET, &format!("/catalog/gpus?include=AVAILABILITY&product=POD&count=1&cloud=SECURE&minCudaVersion={}", escape(&self.config.min_cuda)), None).await?;
-        let gpus = serde_json::from_value(value["gpus"].clone())?;
         let offers = size_offers(
             eligible(
-                gpus,
+                serde_json::from_value(value["gpus"].clone())?,
                 &volume.data_center,
                 self.config.min_vram_gb,
                 self.config.max_price,
@@ -84,14 +27,13 @@ impl App {
         )?;
         if offers.is_empty() {
             return Err(crate::output::failure("CAPACITY_UNAVAILABLE", 8, format!(
-                "no compatible {size} On-Demand NVIDIA GPU available in {} within the size's price range and configured price cap (VRAM >= {} GB, CUDA >= {})",
-                volume.data_center,
-                self.config.min_vram_gb,
-                self.config.min_cuda
+                "no compatible {size} On-Demand NVIDIA GPU available in {} within the price range and configured price cap (VRAM >= {} GB, CUDA >= {})",
+                volume.data_center, self.config.min_vram_gb, self.config.min_cuda
             )).into());
         }
         Ok(offers)
     }
+
     async fn await_ready(&self, api: &Api, id: &str) -> Result<Pod> {
         tokio::time::timeout(Duration::from_secs(25 * 60), async {
             let mut last = String::new();
@@ -101,8 +43,8 @@ impl App {
                     eprintln!("Pod {id}: {}", pod.status);
                     last.clone_from(&pod.status);
                 }
-                if ["EXITED", "TERMINATED"].contains(&pod.status.as_str()) {
-                    bail!("Pod {id} stopped during startup");
+                if ["EXITED", "ERROR", "TERMINATED"].contains(&pod.status.as_str()) {
+                    bail!("Pod {id} entered {} during startup", pod.status);
                 }
                 if pod.status == "RUNNING"
                     && pod.ssh.direct.is_some()
@@ -118,99 +60,49 @@ impl App {
         })
         .await
         .with_context(|| {
-            format!(
-                "Pod {id} not ready; check fastgpu status and fastgpu logs --pod, or fastgpu down"
-            )
+            format!("Pod {id} not ready; check fastgpu status or terminate with fastgpu down")
         })?
     }
-    pub async fn up(&mut self, selector: &str, size: &str, dry: bool) -> Result<Pod> {
+
+    pub async fn up(&mut self, size: &str, dry: bool) -> Result<Pod> {
         let api = self.client()?;
-        loop {
-            if !self.state.pod_id.is_empty() {
-                match api.pod(&self.state.pod_id).await {
-                    Ok(pod) if pod.status != "TERMINATED" => {
-                        if !selector.is_empty()
-                            && !mounted(&pod, &self.select_volume(&api, selector).await?.id)
-                        {
-                            bail!(
-                                "Pod {} already exists and uses another volume; run fastgpu down before creating a new machine",
-                                pod.id
-                            );
-                        }
-                        eprintln!(
-                            "Pod {} already exists ({}); reusing this machine. Run fastgpu down before creating a new machine or changing its size.",
-                            pod.id, pod.status
-                        );
-                        if dry {
-                            print_json(&pod)?;
-                            return Ok(pod);
-                        }
-                        if pod.status == "EXITED" {
-                            api.action(&pod.id, "start").await?;
-                        }
-                        return self.await_ready(&api, &pod.id).await;
-                    }
-                    Err(e) if !is_status(&e, 404) => return Err(e),
-                    _ => {
-                        self.state = State::default();
-                        self.save_state()?;
-                    }
-                }
-            }
-            if self.state.pending_name.is_empty() {
-                break;
-            }
-            let found: Vec<_> = api
-                .pods()
-                .await?
-                .into_iter()
-                .filter(|p| p.name == self.state.pending_name && p.status != "TERMINATED")
-                .collect();
-            if found.len() != 1 {
-                return Err(anyhow::anyhow!(
-                    "previous creation has an uncertain outcome ({}): found {} Pods. Check fastgpu pods; use fastgpu use ID or fastgpu recover --clear only after verification",
-                    self.state.pending_name,
-                    found.len()
-                ).context(crate::output::failure("CONFLICT", 6, "previous creation requires recovery")));
-            }
-            self.state.pod_id.clone_from(&found[0].id);
-            self.state.managed = true;
-            self.state.pending_name.clear();
-            self.save_state()?;
+        let pods = api.pods().await?;
+        if let Some(pod) = pods.iter().find(|p| p.status != "TERMINATED") {
+            return Err(crate::output::failure("CONFLICT", 6, format!(
+                "a Pod is already active: {} ({}). Run fastgpu down to terminate all Pods before creating another", pod.id, pod.status
+            )).into());
         }
-        for pod in api.pods().await? {
-            if pod.name.starts_with("gpu-") && pod.status != "TERMINATED" {
-                bail!(
-                    "Pod {} already exists ({}); only one fastgpu machine is allowed. Run fastgpu down from its profile, or recover it with fastgpu use {} before running fastgpu down",
-                    pod.id,
-                    pod.status,
-                    pod.id
-                );
-            }
+        if !self.state.pending_name.is_empty() {
+            return Err(crate::output::failure("CONFLICT", 6, "previous Pod creation has an uncertain outcome; inspect fastgpu status and run fastgpu down before retrying").into());
         }
-        let volume = self.select_volume(&api, selector).await?;
-        let offers = self.offers(&api, &volume, size).await?;
         let config = &self.config;
         if config.container_disk_gb < 20
             || config.context_tokens < 512
             || config.min_vram_gb < 1
             || config.min_ram_gb < 1
             || config.image.is_empty()
+            || !config.max_price.is_finite()
+            || config.max_price < 0.0
         {
             bail!("invalid configuration: check fastgpu config");
         }
+        let mut env = self.environment()?;
+        if config.volume.is_empty() {
+            bail!("run fastgpu init to select a Network Volume before creating a Pod");
+        }
+        let volume: Volume = api.get(&format!("/network-volumes/{}", escape(&config.volume))).await
+            .context("check fastgpu volume list and select an existing volume with fastgpu init --volume ID")?;
+        if volume.id != config.volume || volume.data_center.is_empty() {
+            bail!("RunPod returned an invalid Network Volume");
+        }
+        let offers = self.offers(&api, &volume, size).await?;
         eprintln!(
-            "Volume {} ({}), {}; size {size}; GPU {}, {} GB VRAM; On-Demand list price ${:.3}/h + storage",
-            volume.name,
-            volume.id,
-            volume.data_center,
-            offers[0].name,
-            offers[0].memory,
-            offers[0].price.secure
+            "Size {size}; GPU {}, {} GB VRAM; container disk {} GB; On-Demand list price ${:.3}/h + disk",
+            offers[0].name, offers[0].memory, config.container_disk_gb, offers[0].price.secure
         );
         if dry {
             print_json(
-                &json!({"volume":volume,"size":size,"offers":offers,"image":config.image,"disk_gb":config.container_disk_gb,"min_ram_gb":config.min_ram_gb}),
+                &json!({"size":size,"volume":volume,"offers":offers,"image":config.image,"disk_gb":config.container_disk_gb,"min_ram_gb":config.min_ram_gb}),
             )?;
             return Ok(Pod::default());
         }
@@ -218,12 +110,13 @@ impl App {
         let public_key = fs::read_to_string(format!("{}.pub", config.ssh_key))?;
         self.state = State {
             pending_name: random_name(),
-            volume_id: volume.id.clone(),
             managed: true,
             ..State::default()
         };
         self.save_state()?;
-        let mut body = json!({"name": self.state.pending_name,"image":config.image,"cloud":"SECURE","dataCenterIds":[volume.data_center],"disk":config.container_disk_gb,"ports":["22/tcp"],"env":{"PUBLIC_KEY":public_key.trim(),"GPU_WORKSPACE_ID":self.state.pending_name},"mounts":{"network":[{"volumeId":volume.id,"path":WORKSPACE}]}});
+        env.insert("PUBLIC_KEY".into(), public_key.trim().into());
+        env.insert("GPU_WORKSPACE_ID".into(), self.state.pending_name.clone());
+        let mut body = json!({"name":self.state.pending_name,"image":config.image,"cloud":"SECURE","disk":config.container_disk_gb,"ports":["22/tcp"],"env":env,"dataCenterIds":[volume.data_center],"mounts":{"network":[{"volumeId":volume.id,"path":DATA_DIR}]}});
         if !config.registry.is_empty() {
             body["registry"] = json!(config.registry);
         }
@@ -236,7 +129,6 @@ impl App {
                     break;
                 }
                 Err(e) => {
-                    // Only an explicit capacity rejection permits trying another GPU.
                     if capacity_rejected(&e) && i + 1 < offers.len() {
                         eprintln!("Capacity exhausted; trying {}", offers[i + 1].name);
                         continue;
@@ -256,7 +148,9 @@ impl App {
         }
         let pod = created.context("creation returned no Pod")?;
         if pod.id.is_empty() {
-            bail!("creation response has no ID; check fastgpu pods before retrying");
+            bail!(
+                "creation response has no ID; inspect fastgpu status and run fastgpu down before retrying"
+            );
         }
         self.state.pod_id.clone_from(&pod.id);
         self.state.pending_name.clear();
@@ -272,66 +166,73 @@ impl App {
                 .context("cost exceeds the limit and termination failed")?;
             self.state = State::default();
             let _ = self.save_state();
-            bail!("actual cost exceeds --max-price; Pod terminated, volume retained");
+            bail!("actual cost exceeds --max-price; Pod terminated");
         }
         self.await_ready(&api, &pod.id).await
     }
+
     pub async fn down(&mut self) -> Result<()> {
         let api = self.client()?;
-        let pod = match self.selected(&api).await {
-            Ok(pod) => pod,
-            Err(e) if is_status(&e, 404) => {
-                self.state = State::default();
-                return self.save_state();
+        let pods: Vec<_> = api
+            .pods()
+            .await?
+            .into_iter()
+            .filter(|p| p.status != "TERMINATED")
+            .collect();
+        let mut errors = Vec::new();
+        let mut terminated = Vec::new();
+        // Request every deletion even if another Pod cannot be terminated.
+        for pod in &pods {
+            self.close_tunnel(pod).await;
+            eprintln!(
+                "Terminating Pod {}; its container disk will be deleted",
+                pod.id
+            );
+            match api
+                .request(Method::DELETE, &format!("/pods/{}", escape(&pod.id)), None)
+                .await
+            {
+                Ok(_) => terminated.push(pod.id.clone()),
+                Err(e) if is_status(&e, 404) => terminated.push(pod.id.clone()),
+                Err(e) => errors.push(format!("{}: {e}", pod.id)),
             }
-            Err(e) => return Err(e),
-        };
-        if !self.state.managed
-            || pod.mounts.network.len() != 1
-            || !mounted(&pod, &self.state.volume_id)
-        {
-            bail!("termination refused: Pod identity/storage does not match the managed state");
         }
-        self.backup_vscode(&pod).await;
-        self.close_tunnel(&pod).await;
-        eprintln!(
-            "Terminating Pod {}; Network Volume {} retained",
-            pod.id, self.state.volume_id
-        );
-        api.request(Method::DELETE, &format!("/pods/{}", escape(&pod.id)), None)
-            .await?;
-        tokio::time::timeout(Duration::from_secs(120), async {
-            loop {
-                match api.pod(&pod.id).await {
-                    Ok(p) if p.status == "TERMINATED" => break,
-                    Err(e) if is_status(&e, 404) => break,
-                    Err(e) => return Err(e),
-                    _ => {}
+        if !self.state.pod_id.is_empty() && !pods.iter().any(|p| p.id == self.state.pod_id) {
+            self.close_tunnel(&Pod {
+                id: self.state.pod_id.clone(),
+                ..Pod::default()
+            })
+            .await;
+        }
+        for id in &terminated {
+            let result = tokio::time::timeout(Duration::from_secs(120), async {
+                loop {
+                    match api.pod(id).await {
+                        Ok(p) if p.status == "TERMINATED" => return Ok(()),
+                        Err(e) if is_status(&e, 404) => return Ok(()),
+                        Err(e) => return Err(e),
+                        _ => tokio::time::sleep(Duration::from_secs(2)).await,
+                    }
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => errors.push(format!("{id}: {e}")),
+                Err(_) => errors.push(format!("{id}: timed out waiting for termination")),
             }
-            Ok(())
-        })
-        .await
-        .context("timed out waiting for Pod termination")??;
-        let volume: Volume = api
-            .get(&format!(
-                "/network-volumes/{}",
-                escape(&self.state.volume_id)
-            ))
-            .await
-            .context("Pod terminated; volume verification failed")?;
+        }
+        if !errors.is_empty() {
+            bail!(
+                "could not terminate all Pods: {}. Inspect fastgpu status and retry fastgpu down",
+                errors.join("; ")
+            );
+        }
         self.state = State::default();
         self.save_state()?;
         crate::output::outputln!(
-            "Pod terminated. Volume {} ({}), {} GB, is still present.",
-            volume.name,
-            volume.id,
-            volume.size
+            "All Pods terminated. Their container disks were deleted. Network Volumes are retained."
         );
-        if crate::output::enabled() {
-            print_json(&json!({"terminated_pod_id":pod.id,"volume":volume}))?;
-        }
-        Ok(())
+        print_json(&json!({"terminated_pod_ids":terminated}))
     }
 }

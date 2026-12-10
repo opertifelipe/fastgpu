@@ -37,7 +37,7 @@ test('launcher preserves arguments, cwd, environment, and process identity', t =
     args: process.argv.slice(2), cwd: process.cwd(),
     marker: process.env.FASTGPU_TEST_MARKER, pid: process.pid
   }));`);
-  const args = ['shell', '--cwd', 'home:project with spaces', "quote'back", '$(printf unexpected)', '', '--version'];
+  const args = ['shell', 'home:project with spaces', '--', "quote'back", '$(printf unexpected)', '', '--version'];
   const result = spawnSync(process.execPath, [launcher, ...args], {
     cwd: root, encoding: 'utf8', env: { ...process.env, FASTGPU_TEST_MARKER: 'fixture' },
   });

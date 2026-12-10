@@ -1,86 +1,65 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 022
-mountpoint -q /workspace || { echo 'Network Volume is not mounted at /workspace' >&2; exit 1; }
 test -n "${PUBLIC_KEY:-}" || { echo 'PUBLIC_KEY is missing' >&2; exit 1; }
 
-# All managed data uses a dedicated namespace on the existing volume.
-state=/workspace/.gpu
-mkdir -p "$state"
-if [[ -e "$state/format" ]]; then
-    [[ "$(cat "$state/format")" == 1 ]] || { echo 'Incompatible fastgpu volume format' >&2; exit 1; }
-elif [[ -n "$(ls -A "$state")" ]]; then
-    echo '/workspace/.gpu already exists and was not initialized by fastgpu' >&2
-    exit 1
-else
-    printf '1\n' > "$state/format"
-fi
-for dir in "$state" "$state/home" "$state/models" "$state/logs" "$state/ollama" "$state/vscode"; do
-    mkdir -p "$dir"
-    # Some RunPod Network Volumes remap UID/GID and reject chown.
-    if ! chown gpu:gpu "$dir" 2>/dev/null; then
-        runuser -u gpu -- test -w "$dir" || { echo "Directory is not writable by gpu: $dir" >&2; exit 1; }
+data=/home/gpu/data
+mountpoint -q "$data" || { echo "Network Volume is not mounted at $data" >&2; exit 1; }
+for dir in "$data" "$data/llama.cpp-models" "$data/hf_models"; do
+    [[ ! -L "$dir" ]] || { echo "Expected a directory at $dir" >&2; exit 1; }
+    mkdir -p -- "$dir"
+    # Some Network Volumes map ownership but already allow the Pod user to write.
+    if ! runuser -u gpu -- test -w "$dir"; then
+        chown --no-dereference gpu:gpu "$dir"
+        runuser -u gpu -- test -w "$dir"
     fi
 done
-# Prevent two fastgpu containers from modifying the same home directory concurrently.
-exec 9>"$state/workspace.lock"
-flock -n 9 || { echo 'Another fastgpu environment is already using this volume' >&2; exit 1; }
-[[ ! -e /home/gpu || -L /home/gpu ]] || { echo '/home/gpu must be a symlink' >&2; exit 1; }
-ln -sfn "$state/home" /home/gpu
-runuser -u gpu -- mkdir -p /home/gpu/.cache
-install -d -o gpu -g gpu -m 700 /var/lib/fastgpu
-runuser -u gpu -- /usr/local/bin/fastgpu-vscode init
-# SSH authorized keys stay on the local disk, which enforces POSIX permissions.
+state=/home/gpu/.gpu
+install -d -o gpu -g gpu /home/gpu "$state" "$state/logs" "$state/ollama" /home/gpu/.cache
+if [[ ! -f /home/gpu/.profile ]]; then
+    install -o gpu -g gpu -m 644 /etc/skel/.profile /home/gpu/.profile
+    install -o gpu -g gpu -m 644 /etc/skel/.bashrc /home/gpu/.bashrc
+fi
 install -d -m 755 /etc/ssh/authorized_keys
 printf '%s\n' "$PUBLIC_KEY" > /etc/ssh/authorized_keys/gpu
 chmod 644 /etc/ssh/authorized_keys/gpu
-if [[ ! -f /home/gpu/.profile ]]; then
-    runuser -u gpu -- cp /etc/skel/.profile /home/gpu/.profile
-    runuser -u gpu -- cp /etc/skel/.bashrc /home/gpu/.bashrc
-fi
 cat > /etc/profile.d/gpu.sh <<'PROFILE'
 export PATH=/opt/vllm/bin:/opt/llama:/usr/local/bin:$PATH
 export LD_LIBRARY_PATH=/opt/llama:/usr/local/cuda/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
-export VLLM_USE_FLASHINFER_SAMPLER=${VLLM_USE_FLASHINFER_SAMPLER:-0}
-export HF_HOME=${HF_HOME:-/home/gpu/.cache/huggingface}
-export TORCH_HOME=${TORCH_HOME:-/home/gpu/.cache/torch}
-export UV_CACHE_DIR=${UV_CACHE_DIR:-/home/gpu/.cache/uv}
-export OLLAMA_HOST=127.0.0.1:8080
-export OLLAMA_MODELS=/workspace/.gpu/ollama/models
 PROFILE
-mkdir -p /run/gpu /run/sshd
-chown gpu:gpu /run/gpu
-# Codex requires a private socket directory; Network Volumes may report mode 0777.
-install -d -o gpu -g gpu -m 700 /run/gpu/codex-app-server-control
-codex_home="$state/home/.codex"
-runuser -u gpu -- mkdir -p "$codex_home"
-if [[ ! -e "$codex_home/AGENTS.md" && ! -L "$codex_home/AGENTS.md" ]]; then
-    runuser -u gpu -- cp /opt/gpu/codex-AGENTS.md "$codex_home/AGENTS.md"
+# SSH sessions do not automatically inherit the container's environment.
+# Quote values as shell literals so tokens and special characters survive unchanged.
+install -d -o gpu -g gpu -m 700 /home/gpu/.ssh
+install -o root -g gpu -m 640 /dev/null /etc/profile.d/gpu-env.sh
+install -o gpu -g gpu -m 600 /dev/null /home/gpu/.ssh/environment
+python3 - <<'PY'
+import os
+import re
+import shlex
+excluded = {'PUBLIC_KEY', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'PWD', 'OLDPWD', 'SHLVL', '_'}
+with open('/etc/profile.d/gpu-env.sh', 'w') as stream, open('/home/gpu/.ssh/environment', 'w') as ssh:
+    for key, value in sorted(os.environ.items()):
+        if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key) and key not in excluded:
+            stream.write(f'export {key}={shlex.quote(value)}\n')
+            if '\n' not in value:
+                ssh.write(f'{key}={value}\n')
+PY
+install -d -o gpu -g gpu -m 700 /run/gpu /home/gpu/.codex
+if [[ ! -e /home/gpu/.codex/AGENTS.md && ! -L /home/gpu/.codex/AGENTS.md ]]; then
+    install -o gpu -g gpu -m 644 /opt/gpu/codex-AGENTS.md /home/gpu/.codex/AGENTS.md
 fi
-if [[ -e "$codex_home/app-server-control" && ! -L "$codex_home/app-server-control" ]]; then
-    backup=$(runuser -u gpu -- mktemp -d "$codex_home/app-server-control.backup.XXXXXX")
-    runuser -u gpu -- mv -- "$codex_home/app-server-control" "$backup/"
-fi
-runuser -u gpu -- ln -sfnT /run/gpu/codex-app-server-control "$codex_home/app-server-control"
-pod_identity=${RUNPOD_POD_ID:-${GPU_WORKSPACE_ID:-local}}
-[[ "$pod_identity" =~ ^[A-Za-z0-9_-]+$ ]] || { echo 'Invalid Pod identity' >&2; exit 1; }
-hostkeys="$state/hostkeys/$pod_identity"
-mkdir -p "$hostkeys"
+install -d -m 755 /run/sshd
 install -d -m 700 /etc/ssh/gpu-hostkeys
 local_key=/etc/ssh/gpu-hostkeys/ssh_host_ed25519_key
-if [[ ! -f "$hostkeys/ssh_host_ed25519_key" ]]; then
+if [[ ! -f "$local_key" ]]; then
     ssh-keygen -q -t ed25519 -N '' -f "$local_key"
-    cp "$local_key" "$hostkeys/ssh_host_ed25519_key"
-    cp "$local_key.pub" "$hostkeys/ssh_host_ed25519_key.pub"
-else
-    cp "$hostkeys/ssh_host_ed25519_key" "$local_key"
 fi
-chmod 600 "$local_key"
 cat > /etc/ssh/sshd_config.d/gpu.conf <<'SSH'
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
 PubkeyAuthentication yes
+PermitUserEnvironment yes
 AuthorizedKeysFile /etc/ssh/authorized_keys/%u
 AllowUsers gpu
 AllowTcpForwarding yes

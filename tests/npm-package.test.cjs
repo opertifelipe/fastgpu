@@ -21,8 +21,8 @@ test('tarball installs offline without Cargo or installation scripts', { timeout
     'package.json', 'README.md', 'LICENSE', 'DESIGN.md',
     'npm/fastgpu.cjs', 'npm/bin/fastgpu',
     'logo/fastgpu-logo.svg',
-    'docs/manual.md', 'docs/how-to.md',
-    'Cargo.toml', 'Cargo.lock', 'Makefile', 'scripts/build-npm.cjs',
+    'docs/manual.md',
+    'Cargo.toml', 'Cargo.lock', 'Makefile', '.dockerignore', 'scripts/build-npm.cjs',
     ...['src', 'docker', 'tests'].flatMap(dir => readdirSync(join(root, dir), { recursive: true, withFileTypes: true })
       .filter(entry => entry.isFile()).map(entry => relative(root, join(entry.parentPath, entry.name)))),
   ];

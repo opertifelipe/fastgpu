@@ -19,3 +19,8 @@ credentials*.json
 /node_modules/
 /dist/
 /*.tgz
+pod.env
+.pod-env-*
+.aws/
+.npmrc
+.git-credentials

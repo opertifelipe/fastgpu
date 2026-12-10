@@ -2,7 +2,7 @@ use crate::{api::ApiError, cli::Cli, process::CommandFailure};
 use anyhow::Result;
 use clap::CommandFactory;
 use serde_json::{Value, json};
-use std::{cell::RefCell, fmt, future::Future, io::Write, time::Duration};
+use std::{cell::RefCell, fmt, future::Future, time::Duration};
 use tokio::time::Instant;
 
 const OUTPUT_LIMIT: usize = 1 << 20;
@@ -45,21 +45,6 @@ pub fn data(value: &impl serde::Serialize) -> Result<()> {
     }
     Ok(())
 }
-pub struct Writer;
-impl Write for Writer {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if enabled() {
-            append(bytes);
-            Ok(bytes.len())
-        } else {
-            std::io::stdout().write(bytes)
-        }
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        std::io::stdout().flush()
-    }
-}
-
 #[derive(Debug)]
 pub struct Failure {
     pub code: &'static str,
@@ -132,7 +117,7 @@ pub async fn supervise(
         tokio::select! {
             result = &mut work => return result,
             _ = &mut deadline => return Err(failure("TIMEOUT", 124,
-                "operation timed out; resources may still be running: inspect fastgpu status and fastgpu recover before retrying").into()),
+                "operation timed out; resources may still be running: inspect fastgpu status before retrying").into()),
             _ = interrupt.recv() => return Err(failure("INTERRUPTED", 130, "operation interrupted").into()),
             _ = terminate.recv() => return Err(failure("TERMINATED", 143, "operation terminated").into()),
             _ = heartbeat.tick(), if progress || enabled() => {

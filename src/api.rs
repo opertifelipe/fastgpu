@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::HashSet, fmt, io::Write, time::Duration};
+use std::{collections::HashSet, fmt, time::Duration};
 
 #[derive(Clone)]
 pub struct Api {
@@ -26,6 +26,16 @@ pub fn is_status(error: &anyhow::Error, status: u16) -> bool {
     error
         .downcast_ref::<ApiError>()
         .is_some_and(|e| e.status == status)
+}
+pub fn no_capacity(detail: &str) -> bool {
+    let text = detail.to_ascii_lowercase();
+    [
+        "insufficient capacity",
+        "capacity exhausted",
+        "no longer any instances available",
+    ]
+    .iter()
+    .any(|message| text.contains(message))
 }
 pub fn escape(s: &str) -> String {
     s.bytes()
@@ -96,13 +106,24 @@ impl Api {
                 .filter(|s| !s.is_empty())
                 .or_else(|| value["title"].as_str())
                 .unwrap_or(status.canonical_reason().unwrap_or("unknown error"));
+            // A validation message can echo arbitrary fragments of the submitted environment.
+            let detail = if body.is_some_and(|b| b.get("env").is_some()) {
+                if status.as_u16() == 400 && no_capacity(detail) {
+                    "insufficient capacity".into()
+                } else {
+                    status
+                        .canonical_reason()
+                        .unwrap_or("Pod request failed")
+                        .to_owned()
+                }
+            } else if self.key.is_empty() {
+                detail.to_owned()
+            } else {
+                detail.replace(&self.key, "[redacted]")
+            };
             return Err(ApiError {
                 status: status.as_u16(),
-                detail: if self.key.is_empty() {
-                    detail.into()
-                } else {
-                    detail.replace(&self.key, "[redacted]")
-                },
+                detail,
             }
             .into());
         }
@@ -132,7 +153,8 @@ impl Api {
             self.request(Method::GET, path, None).await?,
         )?)
     }
-    pub async fn list<T: DeserializeOwned>(&self, path: &str, key: &str) -> Result<Vec<T>> {
+    async fn list<T: DeserializeOwned>(&self, path: &str, key: &str) -> Result<Vec<T>> {
+        let separator = if path.contains('?') { '&' } else { '?' };
         let mut items = Vec::new();
         let mut cursor = String::new();
         let mut seen = HashSet::new();
@@ -140,7 +162,7 @@ impl Api {
             let path = if cursor.is_empty() {
                 path.to_string()
             } else {
-                format!("{path}?cursor={}", escape(&cursor))
+                format!("{path}{separator}cursor={}", escape(&cursor))
             };
             let response = self.request(Method::GET, &path, None).await?;
             items.extend(serde_json::from_value::<Vec<T>>(
@@ -163,7 +185,7 @@ impl Api {
         Ok(items)
     }
     pub async fn pods(&self) -> Result<Vec<Pod>> {
-        self.list("/pods", "pods").await
+        self.list("/pods?includeClusterPods=true", "pods").await
     }
     pub async fn volumes(&self) -> Result<Vec<Volume>> {
         self.list("/network-volumes", "networkVolumes").await
@@ -171,65 +193,6 @@ impl Api {
     pub async fn pod(&self, id: &str) -> Result<Pod> {
         self.get(&format!("/pods/{}", escape(id))).await
     }
-    pub async fn action(&self, id: &str, action: &str) -> Result<()> {
-        self.request(
-            Method::POST,
-            &format!("/pods/{}/action", escape(id)),
-            Some(&json!({"action": action})),
-        )
-        .await?;
-        Ok(())
-    }
-    pub async fn logs(&self, id: &str, out: &mut impl Write) -> Result<()> {
-        let mut response = self
-            .http
-            .get(format!("{}/pods/{}/logs?tail=100", self.base, escape(id)))
-            .bearer_auth(&self.key)
-            .header("Accept", "text/event-stream")
-            .send()
-            .await?;
-        if response.status().as_u16() != 200 {
-            return Err(ApiError {
-                status: response.status().as_u16(),
-                detail: response
-                    .status()
-                    .canonical_reason()
-                    .unwrap_or("unknown error")
-                    .into(),
-            }
-            .into());
-        }
-        let mut buffer = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            for byte in chunk {
-                if byte == b'\n' {
-                    log_line(&buffer, out)?;
-                    buffer.clear();
-                } else {
-                    buffer.push(byte);
-                    if buffer.len() > 1 << 20 {
-                        bail!("log line exceeds 1 MiB");
-                    }
-                }
-            }
-        }
-        if !buffer.is_empty() {
-            log_line(&buffer, out)?;
-        }
-        Ok(())
-    }
-}
-fn log_line(line: &[u8], out: &mut impl Write) -> Result<()> {
-    if let Some(data) = std::str::from_utf8(line)?.strip_prefix("data:") {
-        let value: Value = serde_json::from_str(data.trim())?;
-        writeln!(
-            out,
-            "[{}] {}",
-            value["source"].as_str().unwrap_or(""),
-            value["line"].as_str().unwrap_or("")
-        )?;
-    }
-    Ok(())
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -269,7 +232,7 @@ pub struct Ssh {
 pub struct PodGpu {
     pub id: String,
     pub count: i64,
-    pub memory: i64,
+    pub memory: f64,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -278,8 +241,9 @@ pub struct Pod {
     pub name: String,
     pub status: String,
     pub image: String,
+    pub disk: i64,
     pub cost: f64,
-    pub data_center_id: String,
+    pub data_center_id: Option<String>,
     pub created_at: String,
     pub mounts: Mounts,
     pub ssh: Ssh,

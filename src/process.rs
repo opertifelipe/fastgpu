@@ -95,15 +95,6 @@ pub async fn background(command: &mut Command) -> Result<()> {
         .with_context(|| format!("could not run {program}"))?;
     check(status, program)
 }
-pub fn find_program(name: &str) -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(name))
-        .find(|p| {
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-}
 pub struct Terminal(Option<libc::termios>);
 impl Terminal {
     pub fn save(enabled: bool) -> Result<Self> {

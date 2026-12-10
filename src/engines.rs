@@ -1,5 +1,5 @@
 use crate::{
-    config::{REMOTE_HOME, WORKSPACE, atomic_file, atomic_json, lock_file},
+    config::{REMOTE_HOME, atomic_file, atomic_json, lock_file},
     models::{DEPLOY_FILE, MODEL_DIR, preset},
     process,
     ssh::{clean_path, remote_path},
@@ -46,10 +46,10 @@ pub fn model_path(s: &str) -> Result<String> {
         bail!("invalid path");
     }
     let path = clean_path(Path::new(s));
-    if path.starts_with(WORKSPACE) || path.starts_with(REMOTE_HOME) {
+    if path.starts_with(REMOTE_HOME) {
         return Ok(path.to_string_lossy().into());
     }
-    bail!("use a path on the volume: /workspace/... or /home/gpu/...")
+    bail!("use a model path under /home/gpu/")
 }
 pub fn validate_deployment(d: &Deployment) -> Result<()> {
     if !["llama.cpp", "ollama", "vllm"].contains(&d.engine.as_str()) {
@@ -86,7 +86,7 @@ pub fn validate_deployment(d: &Deployment) -> Result<()> {
         && d.tokenizer.is_empty()
         && (preset(&d.target).is_some() || d.target.to_lowercase().ends_with(".gguf"))
     {
-        bail!("for GGUF with vLLM, specify --tokenizer with a Hugging Face ID or persistent path");
+        bail!("for GGUF with vLLM, specify --tokenizer with a Hugging Face ID or remote path");
     }
     if d.engine == "ollama" && !d.args.is_empty() {
         bail!("use --modelfile to customize Ollama, not --arg");
@@ -125,14 +125,11 @@ pub fn validate_deployment(d: &Deployment) -> Result<()> {
     }
     Ok(())
 }
-pub fn persistent_path(root: &Path, name: &Path) -> Result<PathBuf> {
+pub fn contained_path(root: &Path, name: &Path) -> Result<PathBuf> {
     let base = root.canonicalize()?;
     let path = name.canonicalize()?;
     if !path.starts_with(&base) {
-        bail!(
-            "{} is not on the Network Volume: save it in /workspace or the persistent home directory",
-            name.display()
-        );
+        bail!("{} is outside the selected directory", name.display());
     }
     Ok(path)
 }
@@ -150,7 +147,7 @@ pub fn gguf_fingerprint(path: &Path, cache_dir: &Path) -> Result<String> {
     let mut hash = Sha256::new();
     for index in 1..=count {
         let file = directory.join(format!("{}-{index:05}-of-{count:05}.gguf", &parts[1]));
-        let file = persistent_path(directory, &file)?;
+        let file = contained_path(directory, &file)?;
         hash.update(gguf_file_fingerprint(&file, cache_dir)?);
     }
     Ok(format!("{:x}", hash.finalize()))
@@ -198,7 +195,7 @@ pub fn deployment_fingerprint(d: &Deployment) -> Result<String> {
     if d.hf {
         return Ok(format!("hf:{}", d.target));
     }
-    let file = persistent_path(Path::new(WORKSPACE), Path::new(&d.target))?;
+    let file = contained_path(Path::new(REMOTE_HOME), Path::new(&d.target))?;
     let mut sum = if file.is_dir() {
         if d.engine == "llama.cpp" {
             bail!("llama.cpp requires a GGUF file, not a checkpoint");
@@ -214,7 +211,7 @@ pub fn deployment_fingerprint(d: &Deployment) -> Result<String> {
             if entry.file_type().is_dir() {
                 continue;
             }
-            let actual = persistent_path(Path::new(WORKSPACE), entry.path())?;
+            let actual = contained_path(Path::new(REMOTE_HOME), entry.path())?;
             let metadata = fs::metadata(actual)?;
             hash.update(format!(
                 "{}:{}:{}\n",
@@ -227,14 +224,12 @@ pub fn deployment_fingerprint(d: &Deployment) -> Result<String> {
     } else {
         let hash = gguf_fingerprint(&file, &Path::new(MODEL_DIR).join(".checks"))?;
         if d.engine == "vllm" && d.tokenizer.is_empty() {
-            bail!(
-                "for GGUF with vLLM, specify --tokenizer with a Hugging Face ID or persistent path"
-            );
+            bail!("for GGUF with vLLM, specify --tokenizer with a Hugging Face ID or remote path");
         }
         hash
     };
     if !d.modelfile.is_empty() {
-        let path = persistent_path(Path::new(WORKSPACE), Path::new(&d.modelfile))?;
+        let path = contained_path(Path::new(REMOTE_HOME), Path::new(&d.modelfile))?;
         let mut hash = Sha256::new();
         hash.update(sum);
         hash.update(fs::read(path)?);
@@ -295,7 +290,7 @@ pub fn engine_command(d: &Deployment) -> (&'static str, Vec<String>) {
 pub fn engine_env() -> [(&'static str, &'static str); 2] {
     [
         ("OLLAMA_HOST", "127.0.0.1:8080"),
-        ("OLLAMA_MODELS", "/workspace/.gpu/ollama/models"),
+        ("OLLAMA_MODELS", "/home/gpu/.gpu/ollama/models"),
     ]
 }
 async fn get(base: &str, path: &str) -> Result<Value> {
@@ -362,7 +357,7 @@ pub async fn worker_deploy(mut wanted: Deployment) -> Result<()> {
             .into();
     }
     if !wanted.hf {
-        wanted.target = persistent_path(Path::new(WORKSPACE), Path::new(&wanted.target))?
+        wanted.target = contained_path(Path::new(REMOTE_HOME), Path::new(&wanted.target))?
             .to_string_lossy()
             .into();
     }
@@ -402,7 +397,7 @@ pub async fn worker_deploy(mut wanted: Deployment) -> Result<()> {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         let modelfile = if wanted.modelfile.is_empty() {
-            let path = "/workspace/.gpu/ollama/Modelfile";
+            let path = "/home/gpu/.gpu/ollama/Modelfile";
             atomic_file(
                 Path::new(path),
                 format!(
@@ -438,7 +433,7 @@ pub async fn worker_deploy(mut wanted: Deployment) -> Result<()> {
             .await?;
         if response.status().as_u16() != 200 {
             bail!(
-                "Ollama loading failed: HTTP {}; check fastgpu logs",
+                "Ollama loading failed: HTTP {}; inspect ~/.gpu/logs/inference.log through fastgpu shell",
                 response.status().as_u16()
             );
         }

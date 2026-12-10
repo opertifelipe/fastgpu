@@ -1,6 +1,6 @@
 use crate::{
     api::{Api, Pod},
-    config::{App, REMOTE_HOME, VERSION, WORKSPACE, atomic_file, home, private_dir},
+    config::{App, REMOTE_HOME, VERSION, atomic_file, home, private_dir},
     process::{self, Terminal},
 };
 use anyhow::{Context, Result, bail};
@@ -38,13 +38,12 @@ pub fn remote_path(s: &str) -> Result<String> {
     if s.contains(['\0', '\r', '\n']) {
         bail!("invalid path");
     }
-    let (base, relative) = if let Some(s) = s.strip_prefix("vol:") {
-        (WORKSPACE, s)
-    } else {
-        (REMOTE_HOME, s.strip_prefix("home:").unwrap_or(s))
-    };
+    if s.starts_with("vol:") {
+        bail!("use data/PATH to access the Network Volume");
+    }
+    let (base, relative) = (REMOTE_HOME, s.strip_prefix("home:").unwrap_or(s));
     if relative.starts_with('/') {
-        bail!("use a relative path with home: or vol:");
+        bail!("use a path relative to the Pod home");
     }
     let path = clean_path(&Path::new(base).join(relative));
     if !path.starts_with(base) {
@@ -59,29 +58,11 @@ pub fn transfer_path(s: &str) -> Result<String> {
     remote_path(s)
 }
 impl App {
-    pub async fn backup_vscode(&self, pod: &Pod) {
-        if pod.status != "RUNNING" || pod.ssh.direct.is_none() {
-            return;
-        }
-        let command = self.remote_output(
-            pod,
-            &["bash", "-lc", "if [ -x /usr/local/bin/fastgpu-vscode ]; then /usr/local/bin/fastgpu-vscode backup; fi"],
-        );
-        if !matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(90), command).await,
-            Ok(Ok(_))
-        ) {
-            eprintln!(
-                "Warning: could not checkpoint VS Code; recent extension installations may need reinstalling on the next Pod. User settings remain on the volume."
-            );
-        }
-    }
-
     pub async fn check_worker(&self, pod: &Pod) -> Result<()> {
         let version = self.remote_output(pod, &["fastgpu", "--version"]).await?;
         if version.trim() != format!("fastgpu version {VERSION}") {
             bail!(
-                "remote CLI version mismatch ({}): the image must contain fastgpu {VERSION}. Updating the local CLI does not update the Pod. Run fastgpu down (retains the Network Volume), fastgpu init --image YOUR_ACCOUNT/fastgpu-workspace:{VERSION}, then fastgpu up --small --skip-model",
+                "remote CLI version mismatch ({}): the image must contain fastgpu {VERSION}. Updating the local CLI does not update the Pod. Save your work with fastgpu pull, then run fastgpu down, fastgpu init --image YOUR_ACCOUNT/fastgpu-workspace:{VERSION}, and fastgpu up",
                 version.trim()
             );
         }
@@ -208,7 +189,7 @@ impl App {
                 return Ok(());
             }
             bail!(
-                "tunnel already exists on port {}: close it with fastgpu tunnel --close",
+                "tunnel already exists on port {}: close it with fastgpu undeploy",
                 self.state.tunnel_port
             );
         }
@@ -232,9 +213,7 @@ impl App {
         self.save_state()
     }
     pub async fn close_tunnel(&mut self, pod: &Pod) {
-        if self.ssh_config(pod).is_err() {
-            return;
-        }
+        // Closing a control socket only needs the host alias, not a live endpoint.
         let _ = process::run(
             self.tunnel_command(pod)
                 .args(["-O", "exit", &format!("gpu-{}", pod.id)])
