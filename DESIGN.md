@@ -8,7 +8,7 @@
 
 The Pod has a 200 GB container disk by default, configurable with `up --disk GB`. Repositories and editor files live in the disposable home. The selected RunPod Network Volume mounts at `/home/gpu/data`. GGUF presets and the Hugging Face model cache persist in `llama.cpp-models` and `hf_models` there.
 
-`up` lists all account Pods and refuses to create another when any non-terminated Pod exists. This includes stopped Pods and Pods created by other tools. A profile lock serializes local lifecycle operations. An uncertain creation blocks retries until `down` reconciles the account. `down` requests deletion for every account Pod, attempts the remaining deletions after a failure, waits for termination, and clears local state only on success.
+`up` lists all account Pods and refuses to create another when any non-terminated Pod exists. This includes stopped Pods and Pods created by other tools. A profile lock serializes local lifecycle operations. An uncertain creation blocks retries until `down` reconciles the account. `down` requires a managed Pod ID for deletion. Only `down --all` targets unrelated account Pods. Deletion waits for confirmation and retains local state on failure.
 
 ## Configuration and access
 
@@ -16,9 +16,13 @@ The Pod has a 200 GB container disk by default, configurable with `up --disk GB`
 
 OpenSSH and rsync provide shell access, VS Code integration, tunnels, and transfers. `clone` authenticates using local Git and transfers a Git bundle to build a checkout in the Pod home. Local credential stores and private keys remain local. The checkout retains the original origin URL.
 
+`run` uses the existing Pod. A digest of the local project path keeps independent checkouts separate under `~/runs`. Git supplies ignored paths, rsync applies credential and project exclusions, and SSH runs the quoted command in the matching subdirectory. Remote-only files survive subsequent syncs. No background sync or automatic command retries are involved.
+
 ## Inference
 
-Two downloadable Qwen presets, custom GGUF files, checkpoints, and vLLM Hugging Face IDs remain supported. llama.cpp, Ollama, and vLLM share one managed service on remote port 8080. Deployment prepares models, validates files, starts inference, waits for readiness, and establishes the localhost tunnel. `undeploy` stops inference without destroying the Pod.
+One workspace image serves GGUF files through llama.cpp on loopback port 8080. The Qwen presets use Q4 weights, Q8_0 KV caching, one parallel slot and at least 131072 context tokens. Selection enforces nominal VRAM floors of 24 and 48 GB. The worker checks the actual slot context after loading and reuses SHA-256 verification records for unchanged GGUF shards.
+
+The client checks port availability before provisioning. A single remote readiness wait avoids polling over repeated SSH sessions. `deploy --reconnect` checks the running model and restores its tunnel without provisioning or loading a model. `undeploy` stops inference while keeping the Pod.
 
 ## Implementation
 

@@ -1,13 +1,15 @@
 use crate::{
-    config::{REMOTE_HOME, atomic_file, atomic_json, lock_file},
+    config::{REMOTE_HOME, atomic_json, lock_file},
     models::{DEPLOY_FILE, MODEL_DIR, preset},
     process,
     ssh::{clean_path, remote_path},
-    worker::{Deployment, Verification, hash_file, modified, prepare_model, supervisor},
+    worker::{
+        Deployment, Verification, hash_file, modified, prepare_model, supervisor, verify_model,
+    },
 };
 use anyhow::{Context, Result, bail};
 use regex::Regex;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
@@ -52,8 +54,8 @@ pub fn model_path(s: &str) -> Result<String> {
     bail!("use a model path under /home/gpu/")
 }
 pub fn validate_deployment(d: &Deployment) -> Result<()> {
-    if !["llama.cpp", "ollama", "vllm"].contains(&d.engine.as_str()) {
-        bail!("supported engines: llama.cpp, ollama, vllm");
+    if d.engine != "llama.cpp" {
+        bail!("only llama.cpp is supported");
     }
     if !Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$")?.is_match(&d.model) {
         bail!("invalid model name: use letters, numbers, dots, hyphens, or underscores");
@@ -61,35 +63,14 @@ pub fn validate_deployment(d: &Deployment) -> Result<()> {
     if !(512..=262144).contains(&d.context) {
         bail!("allowed context size: 512..262144 tokens");
     }
-    if d.hf
-        && (d.engine != "vllm"
-            || !Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")?
-                .is_match(&d.target))
+    if preset(&d.target).is_some() {
+        if d.context < 131072 {
+            bail!("coding presets require at least 131072 context tokens");
+        }
+    } else if d.target.contains(['\0', '\r', '\n'])
+        || !d.target.to_ascii_lowercase().ends_with(".gguf")
     {
-        bail!("--hf requires vllm and a Hugging Face organization/model ID");
-    }
-    if d.target.is_empty()
-        || [&d.target, &d.tokenizer, &d.modelfile]
-            .iter()
-            .any(|s| s.contains(['\0', '\r', '\n']))
-    {
-        bail!("invalid model or tokenizer path");
-    }
-    if !d.modelfile.is_empty() && d.engine != "ollama" {
-        bail!("--modelfile requires Ollama");
-    }
-    if !d.tokenizer.is_empty() && d.engine != "vllm" {
-        bail!("--tokenizer requires vLLM");
-    }
-    if d.engine == "vllm"
-        && !d.hf
-        && d.tokenizer.is_empty()
-        && (preset(&d.target).is_some() || d.target.to_lowercase().ends_with(".gguf"))
-    {
-        bail!("for GGUF with vLLM, specify --tokenizer with a Hugging Face ID or remote path");
-    }
-    if d.engine == "ollama" && !d.args.is_empty() {
-        bail!("use --modelfile to customize Ollama, not --arg");
+        bail!("expected a preset alias or remote .gguf file");
     }
     let reserved = [
         "--host",
@@ -98,6 +79,7 @@ pub fn validate_deployment(d: &Deployment) -> Result<()> {
         "--alias",
         "--served-model-name",
         "--ctx-size",
+        "--parallel",
         "--max-model-len",
         "--tokenizer",
         "--config",
@@ -116,9 +98,9 @@ pub fn validate_deployment(d: &Deployment) -> Result<()> {
         if arg.starts_with('-') && !arg.starts_with("--") && arg.parse::<f64>().is_err() {
             bail!("use long options with --arg: {arg}");
         }
-        let flag = arg.split('=').next().unwrap_or("");
+        let flag = arg.split('=').next().unwrap_or("").replace('_', "-");
         if flag.starts_with("--ssl-")
-            || (flag.starts_with("--") && reserved.iter().any(|r| r.starts_with(flag)))
+            || (flag.starts_with("--") && reserved.iter().any(|r| r.starts_with(&flag)))
         {
             bail!("option reserved for the CLI: {flag}");
         }
@@ -192,106 +174,61 @@ fn gguf_file_fingerprint(path: &Path, cache_dir: &Path) -> Result<String> {
     Ok(hash)
 }
 pub fn deployment_fingerprint(d: &Deployment) -> Result<String> {
-    if d.hf {
-        return Ok(format!("hf:{}", d.target));
+    if let Some(model) = preset(&d.target) {
+        let mut hash = Sha256::new();
+        for part in model.files {
+            let path = Path::new(MODEL_DIR).join(&part.file);
+            contained_path(Path::new(MODEL_DIR), &path)?;
+            // Reuse the download verification for each shard, including on restarts.
+            verify_model(&path, &part)?;
+            hash.update(part.sha256);
+        }
+        return Ok(format!("{:x}", hash.finalize()));
     }
     let file = contained_path(Path::new(REMOTE_HOME), Path::new(&d.target))?;
-    let mut sum = if file.is_dir() {
-        if d.engine == "llama.cpp" {
-            bail!("llama.cpp requires a GGUF file, not a checkpoint");
-        }
-        fs::metadata(file.join("config.json"))
-            .context("incomplete checkpoint: missing config.json")?;
-        let mut hash = Sha256::new();
-        for entry in walkdir::WalkDir::new(&file)
-            .sort_by_file_name()
-            .follow_links(false)
-        {
-            let entry = entry?;
-            if entry.file_type().is_dir() {
-                continue;
-            }
-            let actual = contained_path(Path::new(REMOTE_HOME), entry.path())?;
-            let metadata = fs::metadata(actual)?;
-            hash.update(format!(
-                "{}:{}:{}\n",
-                entry.path().display(),
-                metadata.len(),
-                modified(&metadata)
-            ));
-        }
-        format!("{:x}", hash.finalize())
-    } else {
-        let hash = gguf_fingerprint(&file, &Path::new(MODEL_DIR).join(".checks"))?;
-        if d.engine == "vllm" && d.tokenizer.is_empty() {
-            bail!("for GGUF with vLLM, specify --tokenizer with a Hugging Face ID or remote path");
-        }
-        hash
-    };
-    if !d.modelfile.is_empty() {
-        let path = contained_path(Path::new(REMOTE_HOME), Path::new(&d.modelfile))?;
-        let mut hash = Sha256::new();
-        hash.update(sum);
-        hash.update(fs::read(path)?);
-        sum = format!("{:x}", hash.finalize());
-    }
-    Ok(sum)
+    gguf_fingerprint(&file, &Path::new(MODEL_DIR).join(".checks"))
 }
+
 pub fn engine_command(d: &Deployment) -> (&'static str, Vec<String>) {
-    let context = d.context.to_string();
-    let (name, args) = match d.engine.as_str() {
-        "ollama" => return ("ollama", vec!["serve".into()]),
-        "vllm" => (
-            "vllm",
-            vec![
-                "serve",
-                &d.target,
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "8080",
-                "--served-model-name",
-                &d.model,
-                "--max-model-len",
-                &context,
-            ],
-        ),
-        _ => (
-            "llama-server",
-            vec![
-                "--model",
-                &d.target,
-                "--alias",
-                &d.model,
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "8080",
-                "--ctx-size",
-                &context,
-                "--parallel",
-                "1",
-                "--n-gpu-layers",
-                "all",
-                "--fit",
-                "off",
-                "--jinja",
-                "--no-mmproj",
-            ],
-        ),
+    let model = preset(&d.target);
+    let path = match &model {
+        Some(m) => format!("{MODEL_DIR}/{}", m.files[0].file),
+        None => d.target.clone(),
     };
-    let mut args: Vec<String> = args.into_iter().map(str::to_string).collect();
-    if d.engine == "vllm" && !d.tokenizer.is_empty() {
-        args.extend(["--tokenizer".into(), d.tokenizer.clone()]);
+    let context = d.context.to_string();
+    let mut args = vec![
+        "--model",
+        &path,
+        "--alias",
+        &d.model,
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8080",
+        "--ctx-size",
+        &context,
+        "--parallel",
+        "1",
+        "--n-gpu-layers",
+        "all",
+        "--fit",
+        "off",
+        "--jinja",
+        "--no-mmproj",
+    ];
+    if model.is_some() {
+        args.extend([
+            "--flash-attn",
+            "on",
+            "--cache-type-k",
+            "q8_0",
+            "--cache-type-v",
+            "q8_0",
+        ]);
     }
+    let mut args: Vec<_> = args.into_iter().map(str::to_string).collect();
     args.extend(d.args.clone());
-    (name, args)
-}
-pub fn engine_env() -> [(&'static str, &'static str); 2] {
-    [
-        ("OLLAMA_HOST", "127.0.0.1:8080"),
-        ("OLLAMA_MODELS", "/home/gpu/.gpu/ollama/models"),
-    ]
+    ("llama-server", args)
 }
 async fn get(base: &str, path: &str) -> Result<Value> {
     let response = reqwest::Client::new()
@@ -308,40 +245,26 @@ async fn get(base: &str, path: &str) -> Result<Value> {
     }
     Ok(response.json().await?)
 }
-pub async fn catalog_model(base: &str, d: &Deployment) -> Result<()> {
+pub async fn ready_model(base: &str, model: &str) -> Result<Option<i64>> {
+    get(base, "/health").await?;
     let value = get(base, "/v1/models").await?;
-    if value["data"].as_array().is_some_and(|models| {
-        models.iter().any(|m| {
-            m["id"]
-                .as_str()
-                .is_some_and(|id| id.strip_suffix(":latest").unwrap_or(id) == d.model)
-        })
-    }) {
-        return Ok(());
-    }
-    bail!("model {} not ready", d.model)
+    let item = value["data"]
+        .as_array()
+        .and_then(|models| models.iter().find(|m| m["id"] == model))
+        .with_context(|| format!("model {model} not ready"))?;
+    Ok(item["meta"]["n_ctx"].as_i64())
 }
-pub async fn ready_model(base: &str, d: &Deployment) -> Result<()> {
-    if d.engine != "ollama" {
-        get(base, "/health").await?;
+pub fn check_context(d: &Deployment, actual: Option<i64>) -> Result<()> {
+    if preset(&d.target).is_some() {
+        let tokens = actual.context("could not verify the active llama.cpp context")?;
+        if tokens < d.context {
+            bail!(
+                "llama.cpp reported only {tokens} tokens, requested {}",
+                d.context
+            );
+        }
     }
-    catalog_model(base, d).await?;
-    if d.engine != "ollama" {
-        return Ok(());
-    }
-    let value = get(base, "/api/ps").await?;
-    if value["models"].as_array().is_some_and(|models| {
-        models.iter().any(|m| {
-            ["model", "name"].iter().any(|key| {
-                m[key]
-                    .as_str()
-                    .is_some_and(|id| id.strip_suffix(":latest").unwrap_or(id) == d.model)
-            })
-        })
-    }) {
-        return Ok(());
-    }
-    bail!("Ollama model exists but is not loaded")
+    Ok(())
 }
 pub async fn worker_deploy(mut wanted: Deployment) -> Result<()> {
     let _lock = lock_file(
@@ -349,14 +272,9 @@ pub async fn worker_deploy(mut wanted: Deployment) -> Result<()> {
         "another fastgpu operation is modifying this profile",
     )?;
     validate_deployment(&wanted)?;
-    if let Some(model) = preset(&wanted.target) {
+    if preset(&wanted.target).is_some() {
         prepare_model(&wanted.target).await?;
-        wanted.target = Path::new(MODEL_DIR)
-            .join(&model.files[0].file)
-            .to_string_lossy()
-            .into();
-    }
-    if !wanted.hf {
+    } else {
         wanted.target = contained_path(Path::new(REMOTE_HOME), Path::new(&wanted.target))?
             .to_string_lossy()
             .into();
@@ -366,7 +284,10 @@ pub async fn worker_deploy(mut wanted: Deployment) -> Result<()> {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    if previous == wanted && ready_model("http://127.0.0.1:8080", &wanted).await.is_ok() {
+    if previous == wanted
+        && let Ok(actual) = ready_model("http://127.0.0.1:8080", &wanted.model).await
+        && check_context(&wanted, actual).is_ok()
+    {
         crate::output::outputln!("Model already ready");
         return Ok(());
     }
@@ -385,68 +306,20 @@ pub async fn worker_deploy(mut wanted: Deployment) -> Result<()> {
     )
     .await;
     atomic_json(Path::new(DEPLOY_FILE), &wanted)?;
-    supervisor("start").await?;
-    if wanted.engine != "ollama" {
-        return Ok(());
-    }
-    tokio::time::timeout(Duration::from_secs(20 * 60), async {
-        loop {
-            if get("http://127.0.0.1:8080", "/api/version").await.is_ok() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        let modelfile = if wanted.modelfile.is_empty() {
-            let path = "/home/gpu/.gpu/ollama/Modelfile";
-            atomic_file(
-                Path::new(path),
-                format!(
-                    "FROM {}\nPARAMETER num_ctx {}\n",
-                    serde_json::to_string(&wanted.target)?,
-                    wanted.context
-                )
-                .as_bytes(),
-            )?;
-            path
-        } else {
-            &wanted.modelfile
-        };
-        if previous != wanted
-            || catalog_model("http://127.0.0.1:8080", &wanted)
-                .await
-                .is_err()
-        {
-            process::run(
-                Command::new("ollama")
-                    .args(["create", &wanted.model, "-f", modelfile])
-                    .envs(engine_env()),
-                None,
-                false,
-                false,
-            )
-            .await?;
-        }
-        let mut response = reqwest::Client::new()
-            .post("http://127.0.0.1:8080/api/generate")
-            .json(&json!({"model":wanted.model,"prompt":"","stream":false,"keep_alive":-1}))
-            .send()
-            .await?;
-        if response.status().as_u16() != 200 {
-            bail!(
-                "Ollama loading failed: HTTP {}; inspect ~/.gpu/logs/inference.log through fastgpu shell",
-                response.status().as_u16()
-            );
-        }
-        while response.chunk().await?.is_some() {}
-        Ok(())
-    })
-    .await
-    .context("timed out loading Ollama model")?
+    supervisor("start").await
 }
-pub async fn worker_ready() -> Result<()> {
-    ready_model(
-        "http://127.0.0.1:8080",
-        &serde_json::from_slice(&fs::read(DEPLOY_FILE)?)?,
-    )
-    .await
+pub async fn worker_ready(wait: bool) -> Result<()> {
+    let d: Deployment = serde_json::from_slice(&fs::read(DEPLOY_FILE)?)?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20 * 60);
+    loop {
+        match ready_model("http://127.0.0.1:8080", &d.model).await {
+            Ok(actual) => {
+                check_context(&d, actual)?;
+                crate::output::outputln!("{}", d.model);
+                return Ok(());
+            }
+            Err(error) if !wait || tokio::time::Instant::now() >= deadline => return Err(error),
+            Err(_) => tokio::time::sleep(Duration::from_secs(2)).await,
+        }
+    }
 }

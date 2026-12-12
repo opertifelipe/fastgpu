@@ -55,7 +55,7 @@ impl App {
                 {
                     return Ok(pod);
                 }
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                tokio::time::sleep(Duration::from_secs(2)).await;
             }
         })
         .await
@@ -69,7 +69,7 @@ impl App {
         let pods = api.pods().await?;
         if let Some(pod) = pods.iter().find(|p| p.status != "TERMINATED") {
             return Err(crate::output::failure("CONFLICT", 6, format!(
-                "a Pod is already active: {} ({}). Run fastgpu down to terminate all Pods before creating another", pod.id, pod.status
+                "a Pod is already active: {} ({}). Inspect fastgpu status before creating another", pod.id, pod.status
             )).into());
         }
         if !self.state.pending_name.is_empty() {
@@ -106,6 +106,16 @@ impl App {
             )?;
             return Ok(Pod::default());
         }
+        crate::process::run(
+            tokio::process::Command::new("ssh")
+                .arg("-V")
+                .stderr(std::process::Stdio::null()),
+            None,
+            true,
+            false,
+        )
+        .await
+        .context("OpenSSH is required before creating a Pod")?;
         self.ensure_key().await?;
         let public_key = fs::read_to_string(format!("{}.pub", config.ssh_key))?;
         self.state = State {
@@ -120,6 +130,7 @@ impl App {
         if !config.registry.is_empty() {
             body["registry"] = json!(config.registry);
         }
+        let started = tokio::time::Instant::now();
         let mut created = None;
         for (i, offer) in offers.iter().enumerate() {
             body["gpu"] = json!({"id":offer.id,"count":1,"minRamPerGpu":config.min_ram_gb,"minVcpuCountPerGpu":4,"minCudaVersion":config.min_cuda});
@@ -168,17 +179,36 @@ impl App {
             let _ = self.save_state();
             bail!("actual cost exceeds --max-price; Pod terminated");
         }
-        self.await_ready(&api, &pod.id).await
+        let allocated = started.elapsed();
+        let pod = self.await_ready(&api, &pod.id).await?;
+        eprintln!(
+            "Pod allocated in {:.1}s · SSH ready after {:.1}s total",
+            allocated.as_secs_f32(),
+            started.elapsed().as_secs_f32()
+        );
+        Ok(pod)
     }
 
-    pub async fn down(&mut self) -> Result<()> {
+    pub async fn down(&mut self, all: bool) -> Result<()> {
         let api = self.client()?;
-        let pods: Vec<_> = api
+        let mut pods: Vec<_> = api
             .pods()
             .await?
             .into_iter()
             .filter(|p| p.status != "TERMINATED")
             .collect();
+        if !all {
+            if !self.state.pending_name.is_empty()
+                && pods.iter().any(|p| p.name == self.state.pending_name)
+            {
+                bail!(
+                    "creation is uncertain. Check fastgpu status and resolve the matching Pod in RunPod before retrying. No Pod was deleted"
+                );
+            }
+            pods.retain(|p| {
+                self.state.managed && !self.state.pod_id.is_empty() && p.id == self.state.pod_id
+            });
+        }
         let mut errors = Vec::new();
         let mut terminated = Vec::new();
         // Request every deletion even if another Pod cannot be terminated.
@@ -224,14 +254,15 @@ impl App {
         }
         if !errors.is_empty() {
             bail!(
-                "could not terminate all Pods: {}. Inspect fastgpu status and retry fastgpu down",
+                "could not terminate requested Pods: {}. Inspect fastgpu status before retrying",
                 errors.join("; ")
             );
         }
         self.state = State::default();
         self.save_state()?;
         crate::output::outputln!(
-            "All Pods terminated. Their container disks were deleted. Network Volumes are retained."
+            "Terminated {} Pod(s). Network Volumes are retained.",
+            terminated.len()
         );
         print_json(&json!({"terminated_pod_ids":terminated}))
     }

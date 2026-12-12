@@ -1,6 +1,6 @@
 [package]
 name = "fastgpu"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.91"
 description = "Your remote GPU environment on RunPod"
@@ -19,9 +19,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
+time = { version = "0.3", default-features = false, features = ["parsing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "process", "time", "io-util", "net"] }
 toml = "0.9"
-walkdir = "2"
 
 [profile.release]
 lto = "thin"

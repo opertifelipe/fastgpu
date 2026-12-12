@@ -16,7 +16,7 @@ fastgpu pull YOUR_REPO/outputs/ ./outputs
 fastgpu down
 ```
 
-`up` creates one new Pod only when the account contains no existing non-terminated Pods. An existing stopped Pod also blocks creation. `down` terminates standalone Pods across the account, regardless of name or local profile. RunPod requires cluster members to be removed through their cluster. Download your files before using it. There is no stop/resume workflow.
+`up` creates one new Pod only when the account contains no existing non-terminated Pods. An existing stopped Pod also blocks creation. `down` deletes the Pod managed by the active profile. Adding `--all` includes other standalone Pods in the account. RunPod requires cluster members to be removed through their cluster. Download your files before using it. There is no stop/resume workflow.
 
 RunPod also treats the container disk as ephemeral across Pod restarts; back up required files before restarting through the console. See the [RunPod API disk definition](https://pkg.go.dev/github.com/runpod/go-sdk/v2/lib/types#CreatePodRequest).
 
@@ -36,7 +36,7 @@ make install
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-OpenSSH and rsync are required for remote work; local Git is required by `clone`. Install Vim for `init` and `venv`. `code` requires local VS Code and its Remote - SSH extension. Docker is needed to build or test the GPU image.
+OpenSSH and rsync are required for remote work; local Git is required by `clone` and for `run` in a Git working tree. Install Vim for `init` and `venv`. `code` requires local VS Code and its Remote - SSH extension. Docker is needed to build or test the GPU image.
 
 The npm launcher reports the npm package version with `fastgpu --version`. The bundled Rust client and Docker worker use their own matching version.
 
@@ -59,7 +59,7 @@ Config, state, and environment files created by fastgpu have mode 0600; profile 
 
 ## Commands
 
-The public command set is `init`, `config`, `venv`, `volume`, `up`, `down`, `clone`, `shell`, `code`, `push`, `pull`, `deploy`, `undeploy`, `balance`, and `status`. Use `fastgpu COMMAND --help` for usage. Running fastgpu without a command displays help and creates no resources.
+The public command set is `init`, `config`, `venv`, `volume`, `up`, `down`, `run`, `clone`, `shell`, `code`, `push`, `pull`, `deploy`, `undeploy`, `balance`, and `status`. Use `fastgpu COMMAND --help` for usage. Running fastgpu without a command displays help and creates no resources.
 
 ### fastgpu init
 
@@ -146,9 +146,32 @@ A request whose outcome is uncertain is recorded locally and blocks another crea
 fastgpu down
 ```
 
-**Permanently terminates standalone Pods across the RunPod account**, including stopped Pods and Pods created outside fastgpu. Files on their container disks are deleted. Network Volumes and their storage charges survive. Cluster member Pods are listed and block creation. The RunPod API rejects individual deletion of these members, and `down` reports the failure. It works even with missing local Pod state or more than one Pod.
+Deletes the managed Pod by the ID saved in the current profile, closes its local inference tunnel and waits for termination. If the ID is absent or unmanaged, no Pod is deleted. A matching name alone cannot authorize deletion after an uncertain creation. Inspect `status` and resolve any matching Pod in the RunPod console. With no matching Pod, `down` clears stale state.
 
-Closes managed local tunnels, requests all Pod deletions, and waits for termination. A failure on one Pod does not prevent attempts to delete the others. Local state is cleared only after all requested terminations succeed. If a failure is reported, inspect `status` and retry `down`. With no Pods, clears obsolete local state.
+**`fastgpu down --all` permanently deletes all standalone Pods on the account**, including stopped Pods and Pods created by other tools, even without local state. It attempts remaining deletions if one fails. Cluster members require deletion through the cluster. Local state is cleared only after all requested terminations succeed.
+
+Container disks are lost on deletion. Network Volumes and their storage charges survive.
+
+### fastgpu run
+
+```sh
+fastgpu run [--tty] -- COMMAND ARGUMENTS...
+```
+
+From a local project, use `up` once, then run a command on the selected running Pod as often as needed. For example, edit a local training script and rerun it without a commit or push to a Git remote.
+
+```sh
+fastgpu run -- python train.py
+fastgpu run -- uv run python train.py
+fastgpu run --tty -- python
+fastgpu --json run -- python evaluate.py
+```
+
+The nearest enclosing Git working tree supplies the project root. Otherwise the current directory is used. Running from the filesystem root, the home directory or the fastgpu profile is refused. The destination is `/home/gpu/runs/NAME-HASH`, where the hash identifies the local path. Running from a subdirectory preserves that working directory remotely. The destination is printed on stderr, or returned as `data.directory` in JSON mode.
+
+Each invocation uses incremental rsync. Git-ignored untracked paths, `node_modules/`, `target/`, `.local/`, unsafe symlinks, common credentials and `.fastgpuignore` patterns are skipped. Changed local files overwrite corresponding remote files. Local deletions do not remove remote files. Results stay remote. Use `pull` or write outputs to `/home/gpu/data` before deleting a Pod.
+
+The command receives stdin, stdout and stderr and preserves the exit status. JSON captures stdout and disallows `--tty`. A failed transfer prevents execution. A lost connection never causes the command to be run again automatically. Use tmux inside `shell` for jobs that must survive a disconnect.
 
 ### fastgpu clone
 
@@ -210,50 +233,55 @@ fastgpu pull YOUR_REPO/outputs/ ./outputs
 fastgpu pull /tmp/training.log ./logs
 ```
 
-A source ending in `/` copies its contents; otherwise the source directory itself is copied. Destination directories are created when needed. Same-name files can be updated; destination-only files are retained. `.venv/`, `__pycache__/`, `.env`, `.env.*`, `*.pem`, and `*.key` are excluded in both directions. Transfers require the selected Pod to be reachable and do not provide continuous synchronization.
+A source ending in `/` copies its contents; otherwise the source directory itself is copied. Destination directories are created when needed. Same-name files can be updated; destination-only files are retained. Transfers require SSH. Common exclusions in both directions include `.venv/`, `__pycache__/`, `.git`, `.ssh`, `.aws`, `.runpod`, `.gnupg`, `.kube`, `.docker`, `.azure`, `.codex`, `.env`, `.env.*`, `pod.env`, SSH key names, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials` and `credentials*.json`. Uploads also exclude the configured SSH key filename.
+
+For `push` and `run`, place an optional `.fastgpuignore` file at the upload root. Use one rsync exclusion pattern per line. Blank lines and lines beginning with `#` are ignored. Include rules and negation are unsupported. These filters use names only. Review your files before uploading.
+
+```text
+artifacts/
+*.sqlite
+private-config.json
+```
 
 ### fastgpu deploy
 
 ```sh
 fastgpu deploy --available
-fastgpu deploy [MODEL_OR_PATH] [--engine llama.cpp|ollama|vllm]
-               [--name NAME] [--context TOKENS] [--local-port PORT]
-               [--min-vram GB] [--max-price USD_PER_HOUR]
-               [--hf] [--tokenizer ID_OR_PATH] [--modelfile PATH]
-               [--arg=ENGINE_ARGUMENT ...]
+fastgpu deploy [MODEL_OR_PATH] [--name NAME] [--context TOKENS]
+               [--local-port PORT] [--min-vram GB] [--max-price USD_PER_HOUR]
+               [--arg=LLAMA_ARGUMENT ...]
+fastgpu deploy --reconnect [--local-port PORT]
 ```
 
-Defaults to `qwen3.8-27b` with llama.cpp. `--available` lists the two downloadable presets and sizes locally, even before `init`. These presets are pinned to their filenames, revisions, sizes, and SHA-256 checksums:
+llama.cpp serves one GGUF model at a time. `--available` lists preset names, download sizes and VRAM floors offline. Files are pinned by revision, size and SHA-256.
 
-| Preset | Approximate size | Format |
-| --- | --- | --- |
-| `qwen3.8-27b` | 16.5 GB | UD-Q4_K_M GGUF |
-| `qwen4-35b-a3b` | 32.9 GB | Q4_K_M GGUF, three parts |
+| Preset | Download | Minimum VRAM | Format |
+| --- | --- | --- | --- |
+| `qwen3.8-27b` (default) | 16.5 GB | 24 GB | UD-Q4_K_M |
+| `qwen4-35b-a3b` | 32.9 GB | 48 GB | Q4_K_M, three parts |
 
-With no existing account Pods, creates a default small Pod with a 200 GB disk. With exactly one existing Pod selected by this profile, deploys there. Other existing Pods or multiple Pods cause an error; run `status`, then `down` before creating a replacement. To choose another disk or GPU size, run `up` first.
+**With no account Pod, deploying a preset or a GGUF on the volume can create a paid small Pod with a 200 GB disk.** The client checks local port availability before provisioning and enforces the preset VRAM floor even when a smaller `--min-vram` is supplied. Use `up` first for a different GPU price band or disk size. With one managed Pod, deployment checks the selected volume, GPU and worker version before loading. An unrelated or additional Pod blocks deployment.
 
-Downloads missing preset files on the Pod, verifies them, starts one inference service, waits for readiness, and opens a loopback SSH tunnel. An identical ready deployment is reused. Changing the engine or model replaces the previous service. Missing GGUF parts are downloaded to `~/data/llama.cpp-models`. The Hugging Face Hub model cache is `~/data/hf_models` (`HF_HUB_CACHE`), including for vLLM downloads. Attaching the same volume to the next Pod reuses its cache. Hugging Face login files stay in the disposable home by default.
-
-```sh
-fastgpu deploy qwen3.8-27b --context 16384
-fastgpu deploy qwen4-35b-a3b --context 16384
-fastgpu deploy models/custom.gguf --name custom --context 4096
-fastgpu deploy models/custom.gguf --engine ollama --name custom --context 4096
-fastgpu deploy checkpoints/experiment --engine vllm --context 4096
-fastgpu deploy --engine vllm --hf ORGANIZATION/MODEL --context 4096
-```
-
-Custom model and Modelfile paths must resolve inside `/home/gpu`. llama.cpp requires GGUF; deploy split GGUFs through their first part. vLLM supports compatible checkpoints and Hugging Face IDs; GGUF input requires `--tokenizer`. Ollama supports compatible imports and optional Modelfiles. Compatibility and memory requirements depend on the engine and model.
-
-Context range is 512–262144 tokens; the profile default is 131072. Choose a value that fits the GPU. `--arg` is repeatable and accepts engine arguments; CLI-managed model, host, port, context, tokenizer, and related options are reserved. Ollama customization uses `--modelfile` rather than `--arg`.
-
-The API is exposed at `http://127.0.0.1:8080/v1` by default:
+Both coding presets use Flash Attention and Q8_0 KV caching. Context defaults to 131072 and accepts 131072–262144 for presets. The worker verifies llama.cpp's reported context and rejects a reduction. The VRAM floors are selection heuristics. Larger contexts or other workloads may require more memory.
 
 ```sh
+fastgpu deploy qwen3.8-27b
+fastgpu deploy qwen4-35b-a3b --context 131072
 curl http://127.0.0.1:8080/v1/models
 ```
 
-The remote service listens on loopback. `deploy` waits up to 20 minutes for model readiness after remote deployment. Failures leave the Pod available for inspection; use `down` to release compute when finished. To change the local tunnel port, run `undeploy` before deploying with another `--local-port`.
+Missing files download to `~/data/llama.cpp-models` on the Pod. Subsequent deployments reuse the checksum record for unchanged files. The model service listens on remote loopback port 8080. Once the service is ready, an SSH tunnel exposes it at `http://127.0.0.1:8080/v1` by default. An identical healthy deployment is reused. Changing model or settings replaces it.
+
+Custom GGUF files must resolve inside `/home/gpu`. Use the first part of a split model. The context range for custom GGUF files is 512–262144, subject to model limits. Use `--arg` repeatedly for extra llama.cpp arguments. The CLI reserves the model, alias, port, address, parallel slots and context flags.
+
+```sh
+fastgpu push ./custom.gguf models
+fastgpu deploy models/custom.gguf --name custom --context 4096
+```
+
+After a connection loss, `deploy --reconnect` checks the already running service and restores the local tunnel using the last saved port if available. It never creates a Pod, downloads files or restarts inference. Use `--local-port` to choose a free port if the old one is busy and its tunnel is gone. For a live tunnel, use `undeploy` before switching ports.
+
+The readiness wait is limited to 20 minutes after the worker starts the service. Errors can leave the Pod running for inspection. Use `down` to release compute when finished.
 
 ### fastgpu undeploy
 
@@ -277,11 +305,13 @@ Show the available RunPod account credit in USD. Prints `balance_usd` as JSON. R
 fastgpu status
 ```
 
-Lists all account Pods and local state, even when no Pod is selected locally. Shows Pod IDs, statuses, hardware, image, and compute rate. RunPod supplies live SSH mappings only when fastgpu fetches an individual Pod for a connection. Environment and registry credential values are omitted. Requires RunPod API access. Does not modify local or remote resources.
+Lists all account Pods and labels the managed one. For running Pods with a start timestamp, elapsed time and estimated compute cost use the latest start and current hourly rate. The estimate excludes storage and is not an invoice. For the managed running Pod, the CLI checks the last known SSH endpoint, remote model readiness and local tunnel. No deployment is changed.
+
+`fastgpu --json status` retains the account and local snapshot under `data.pods` and `data.local` without live SSH probes. A saved tunnel port alone does not establish connectivity.
 
 ## Remote image
 
-The client and image worker must both use fastgpu 0.5.0. The image includes Python, uv, Git, GitHub CLI, Codex, Vim, tmux, llama.cpp, Ollama, vLLM, SSH, rsync, and passwordless sudo for `gpu`.
+The client and image worker must both use fastgpu 0.6.0. The image includes Python, uv, Git, GitHub CLI, Codex, Vim, tmux, llama.cpp, SSH, rsync, and passwordless sudo for `gpu`.
 
 | Data | Pod path |
 | --- | --- |
@@ -289,7 +319,6 @@ The client and image worker must both use fastgpu 0.5.0. The image includes Pyth
 | Preset models | `/home/gpu/data/llama.cpp-models` |
 | Inference log | `/home/gpu/.gpu/logs/inference.log` |
 | Deployment manifest | `/home/gpu/.gpu/deployment.json` |
-| Ollama store | `/home/gpu/.gpu/ollama/models` |
 | Hugging Face Hub model cache | `/home/gpu/data/hf_models` |
 | PyTorch, uv, and other local caches | `/home/gpu/.cache` |
 | Codex environment guidance | `/home/gpu/.codex/AGENTS.md` |
@@ -306,15 +335,15 @@ make test-image
 To select a custom build:
 
 ```sh
-make image IMAGE=YOUR_ACCOUNT/fastgpu-workspace:0.5.0
-fastgpu init --image YOUR_ACCOUNT/fastgpu-workspace:0.5.0
+make image IMAGE=YOUR_ACCOUNT/fastgpu-workspace:0.6.0
+fastgpu init --image YOUR_ACCOUNT/fastgpu-workspace:0.6.0
 ```
 
 Make the image available in a registry before creating a Pod from it. Updating the local executable does not rebuild or publish the image.
 
 ## Migration from earlier releases
 
-Back up required remote files before replacing an older Pod. Use this release's `status` to inspect the account and `down` to delete existing Pods. Run `init` to select the published default image, then create a fresh Pod. Custom images must include the matching worker. Existing profiles retain their selected volume ID.
+Back up required remote files before replacing an older Pod. Use `status` to inspect the account and `down` to delete the managed Pod. Version 0.6 uses one llama.cpp image. Ollama, vLLM, checkpoint serving and direct Hugging Face ID deployment have been removed. Install project dependencies, including PyTorch if needed, in a project environment with uv. Run `init` to select the published default image, then create a fresh Pod. Custom images must include the matching worker. Existing profiles retain their selected volume ID.
 
 An existing volume appears at `~/data` with its contents intact. Earlier fastgpu images placed preset GGUFs under `.gpu/models` on that volume. To reuse them, copy the desired GGUF files from `~/data/.gpu/models` into `~/data/llama.cpp-models`; the worker verifies them before use. Old `vol:` paths and removed commands are rejected. The shell's positional directory replaces the former command-first syntax: use `fastgpu shell YOUR_REPO -- COMMAND`.
 
@@ -351,7 +380,7 @@ The envelope contains `schema_version`, `ok`, `data`, `output`, and `output_trun
 | 124 | Timeout |
 | 130 / 143 | Interrupt / termination |
 
-Other subprocess failures preserve their exit status. Timeouts and interruptions can leave a Pod or remote program running. Inspect `status` before retrying and use `down` to release account Pods when finished.
+Other subprocess failures preserve their exit status. Timeouts and interruptions can leave a Pod or remote program running. Inspect `status` before retrying and use `down` to release the managed Pod when finished.
 
 If startup fails, inspect the RunPod console and `status`. Once SSH is reachable, use `fastgpu shell -- nvidia-smi` and inspect inference logs with `fastgpu shell -- tail -n 100 /home/gpu/.gpu/logs/inference.log`. Keep long-running jobs in tmux if they should outlive a shell connection.
 

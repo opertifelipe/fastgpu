@@ -693,6 +693,7 @@ fn deployment_validation_and_reserved_arguments() {
     for arg in [
         "--host=0.0.0.0",
         "--port",
+        "--ctx_size=4096",
         "--served-model-name=other",
         "--ho=0.0.0.0",
         "--config=other.yaml",
@@ -711,16 +712,7 @@ fn deployment_validation_and_reserved_arguments() {
     let mut d = base.clone();
     d.engine = "vllm".into();
     assert!(validate_deployment(&d).is_err());
-    d.tokenizer = "org/tokenizer".into();
-    validate_deployment(&d).unwrap();
-    d.hf = true;
-    d.target = "../..".into();
-    assert!(validate_deployment(&d).is_err());
-    d.target = "org/model".into();
-    validate_deployment(&d).unwrap();
-    let mut d = base;
     d.engine = "ollama".into();
-    d.args = vec!["--threads".into()];
     assert!(validate_deployment(&d).is_err());
     assert!(serde_json::from_value::<Deployment>(json!({"unexpected":"field"})).is_err());
     assert!(serde_json::from_value::<Deployment>(json!({"args":null})).is_ok());
@@ -732,6 +724,12 @@ fn preset_validation_and_model_names() {
         let mut d = deployment();
         d.target = alias.into();
         d.model = alias.into();
+        assert!(validate_deployment(&d).is_err());
+        d.context = Config::default().context_tokens;
+        assert_eq!(d.context, 131072);
+        assert!(check_context(&d, Some(8192)).is_err());
+        assert!(check_context(&d, None).is_err());
+        check_context(&d, Some(131072)).unwrap();
         validate_deployment(&d).unwrap();
         d.engine = "vllm".into();
         assert!(validate_deployment(&d).is_err());
@@ -741,52 +739,45 @@ fn preset_validation_and_model_names() {
     assert_eq!(default_model_name("..."), "model");
 }
 #[test]
-fn engine_commands_keep_target_alias_and_loopback() {
-    for engine in ["llama.cpp", "ollama", "vllm"] {
+fn engine_commands_keep_context_alias_and_quantize_preset_cache() {
+    for (alias, minimum) in [(MODEL_ALIAS, 24), ("qwen4-35b-a3b", 48)] {
         let mut d = deployment();
-        d.engine = engine.into();
-        d.target = "/home/gpu/file with spaces.gguf".into();
-        d.tokenizer = "org/base".into();
+        d.context = Config::default().context_tokens;
+        d.target = alias.into();
+        let model = preset(alias).unwrap();
+        assert_eq!(model.min_vram_gb, minimum);
         let (name, args) = engine_command(&d);
-        if engine == "ollama" {
-            assert_eq!(name, "ollama");
-            assert_eq!(args, ["serve"]);
-        } else {
-            assert!(args.contains(&d.target));
-            assert!(args.contains(&"127.0.0.1".into()));
-            assert!(args.contains(&d.model));
+        assert_eq!(name, "llama-server");
+        assert!(args.contains(&format!("{MODEL_DIR}/{}", model.files[0].file)));
+        assert!(args.contains(&"127.0.0.1".into()));
+        assert!(args.contains(&d.model));
+        for pair in [
+            ["--ctx-size", "131072"],
+            ["--cache-type-k", "q8_0"],
+            ["--cache-type-v", "q8_0"],
+            ["--flash-attn", "on"],
+            ["--fit", "off"],
+        ] {
+            assert!(args.windows(2).any(|w| w == pair));
         }
     }
+    let d = deployment();
+    assert!(engine_command(&d).1.contains(&d.target));
 }
 #[tokio::test]
-async fn readiness_requires_alias_and_ollama_loaded_model() {
+async fn readiness_requires_alias() {
     let alias = Arc::new(Mutex::new("wrong".to_string()));
     let value = alias.clone();
-    let loaded = Arc::new(Mutex::new(false));
-    let load = loaded.clone();
     let server = server(move |r| {
         if r.path == "/health" {
             return ok(json!({"status":"ok"}));
         }
-        if r.path == "/api/ps" {
-            return ok(if *load.lock().unwrap() {
-                json!({"models":[{"model":*value.lock().unwrap()}]})
-            } else {
-                json!({"models":[]})
-            });
-        }
         ok(json!({"data":[{"id":*value.lock().unwrap()}]}))
     })
     .await;
-    let mut d = deployment();
-    assert!(ready_model(&server.url, &d).await.is_err());
-    *alias.lock().unwrap() = d.model.clone();
-    ready_model(&server.url, &d).await.unwrap();
-    d.engine = "ollama".into();
-    *alias.lock().unwrap() = format!("{}:latest", d.model);
-    assert!(ready_model(&server.url, &d).await.is_err());
-    *loaded.lock().unwrap() = true;
-    ready_model(&server.url, &d).await.unwrap();
+    assert!(ready_model(&server.url, "my-model").await.is_err());
+    *alias.lock().unwrap() = "my-model".into();
+    ready_model(&server.url, "my-model").await.unwrap();
 }
 #[tokio::test]
 async fn preset_downloads_resume_restart_verify_and_reuse() {
@@ -906,7 +897,16 @@ fn stub_program(dir: &Path, name: &str, script: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
 async fn fixture_cli(dir: &Path, server: &Server, args: &[&str]) -> std::process::Output {
+    fixture_at(dir, dir, server, args).await
+}
+async fn fixture_at(
+    dir: &Path,
+    cwd: &Path,
+    server: &Server,
+    args: &[&str],
+) -> std::process::Output {
     tokio::process::Command::new(std::env::current_exe().unwrap())
+        .current_dir(cwd)
         .args(["--exact", "tests::subprocess_fixture", "--nocapture"])
         .env(
             "FASTGPU_TEST_ARGUMENTS",
@@ -939,7 +939,7 @@ fn selected_fixture(dir: &Path) {
     app.save_state().unwrap();
 }
 fn running_pod() -> Value {
-    json!({"id":"p","status":"RUNNING","mounts":{"network":[{"volumeId":"v","path":DATA_DIR}]},"ssh":{"direct":{"host":"203.0.113.10","port":22022}}})
+    json!({"id":"p","status":"RUNNING","gpu":{"memory":24},"mounts":{"network":[{"volumeId":"v","path":DATA_DIR}]},"ssh":{"direct":{"host":"203.0.113.10","port":22022}}})
 }
 #[tokio::test]
 async fn startup_creates_a_pod_without_preparing_models() {
@@ -961,7 +961,7 @@ async fn startup_creates_a_pod_without_preparing_models() {
     stub_program(
         dir.path(),
         "ssh",
-        "printf '%s\\n' \"$@\" >> \"$FASTGPU_TEST_CAPTURE\"\nfor arg do case \"$arg\" in *--version*) echo 'fastgpu version 0.5.0';; esac; done",
+        "printf '%s\\n' \"$@\" >> \"$FASTGPU_TEST_CAPTURE\"\nfor arg do case \"$arg\" in *--version*) echo 'fastgpu version 0.6.0';; esac; done",
     );
     let output = fixture_cli(dir.path(), &server, &["up"]).await;
     assert!(output.status.success(), "{output:?}");
@@ -1135,7 +1135,7 @@ fn public_commands_are_limited_to_the_requested_set() {
     assert_eq!(
         names,
         [
-            "balance", "clone", "code", "config", "deploy", "down", "init", "pull", "push",
+            "balance", "clone", "code", "config", "deploy", "down", "init", "pull", "push", "run",
             "shell", "status", "undeploy", "up", "venv", "volume"
         ]
     );
@@ -1292,7 +1292,7 @@ async fn uncertain_creation_cannot_create_a_second_pod_until_down() {
             .contains("uncertain")
     );
     assert_eq!(*posts.lock().unwrap(), 1);
-    app.down().await.unwrap();
+    app.down(false).await.unwrap();
     assert!(app.state.pending_name.is_empty());
 }
 
@@ -1326,7 +1326,7 @@ async fn up_also_refuses_the_selected_pod_and_unmanaged_names() {
 }
 
 #[tokio::test]
-async fn down_deletes_every_pod_across_pages_without_local_state() {
+async fn down_all_deletes_every_pod_across_pages_without_local_state() {
     let deleted = Arc::new(Mutex::new(Vec::new()));
     let seen = deleted.clone();
     let server = server(move |r| match (r.method.as_str(), r.path.as_str()) {
@@ -1338,7 +1338,7 @@ async fn down_deletes_every_pod_across_pages_without_local_state() {
     }).await;
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path(), &server);
-    app.down().await.unwrap();
+    app.down(true).await.unwrap();
     assert_eq!(*deleted.lock().unwrap(), ["/pods/first", "/pods/second"]);
     assert!(App::load(dir.path()).unwrap().state.pod_id.is_empty());
 }
@@ -1364,11 +1364,11 @@ async fn down_attempts_remaining_pods_after_a_deletion_failure_and_keeps_state()
     app.state.pod_id = "first".into();
     app.save_state().unwrap();
     assert!(
-        app.down()
+        app.down(true)
             .await
             .unwrap_err()
             .to_string()
-            .contains("could not terminate all Pods")
+            .contains("could not terminate requested Pods")
     );
     assert_eq!(*deleted.lock().unwrap(), ["/pods/first", "/pods/second"]);
     assert_eq!(App::load(dir.path()).unwrap().state.pod_id, "first");
@@ -1575,21 +1575,23 @@ async fn deploy_reuses_the_single_selected_pod_and_keeps_model_presets() {
         "ssh",
         r#"
 printf '%s\n' "$@" >> "$FASTGPU_TEST_CAPTURE"
-for arg do case "$arg" in *--version*) echo 'fastgpu version 0.5.0'; exit 0;; esac; done
+for arg do case "$arg" in *--version*) echo 'fastgpu version 0.6.0'; exit 0;; *ready*) echo qwen3.8-27b; exit 0;; esac; done
 cat >/dev/null
 "#,
     );
-    let output = fixture_cli(
-        dir.path(),
-        &server,
-        &["deploy", MODEL_ALIAS, "--context", "4096"],
-    )
-    .await;
+    let output = fixture_cli(dir.path(), &server, &["deploy", MODEL_ALIAS]).await;
     assert!(output.status.success(), "{output:?}");
     let captured = fs::read_to_string(dir.path().join("arguments")).unwrap();
     assert!(captured.contains("deploy"));
+    assert!(captured.contains("--wait"));
     assert!(captured.contains("ready"));
     assert!(captured.contains("-O\ncheck"));
+    fs::write(dir.path().join("arguments"), "").unwrap();
+    let output = fixture_cli(dir.path(), &server, &["deploy", "--reconnect"]).await;
+    assert!(output.status.success(), "{output:?}");
+    let captured = fs::read_to_string(dir.path().join("arguments")).unwrap();
+    assert!(captured.contains("ready"));
+    assert!(!captured.contains("deploy"));
     assert_eq!(App::load(&app.dir).unwrap().state.pod_id, "p");
 }
 
@@ -1703,4 +1705,182 @@ async fn volume_workflow_creates_selects_and_deletes_only_with_confirmation() {
     .await
     .unwrap();
     assert!(App::load(dir.path()).unwrap().config.volume.is_empty());
+}
+
+#[tokio::test]
+async fn down_defaults_to_only_the_managed_id_even_with_other_pods() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let deleted = calls.clone();
+    let server = server(move |r| match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/pods?includeClusterPods=true") => ok(json!({"pods":[
+            {"id":"p","status":"EXITED"},{"id":"foreign","name":"gpu-similar","status":"RUNNING"}]})),
+        ("DELETE", path) => {
+            deleted.lock().unwrap().push(path.to_string());
+            response(204, Value::Null)
+        }
+        ("GET", "/pods/p") => response(404, Value::Null),
+        _ => panic!("unexpected request"),
+    }).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), &server);
+    dispatch(&mut app, &["down"]).await.unwrap();
+    app.state.pod_id = "foreign".into();
+    dispatch(&mut app, &["down"]).await.unwrap();
+    assert!(calls.lock().unwrap().is_empty());
+    app.state.pod_id = "p".into();
+    app.state.managed = true;
+    dispatch(&mut app, &["down"]).await.unwrap();
+    assert_eq!(*calls.lock().unwrap(), ["/pods/p"]);
+    assert!(app.state.pod_id.is_empty());
+}
+
+#[tokio::test]
+async fn run_syncs_real_changes_and_excludes_private_and_ignored_trees() {
+    let server = server(|r| {
+        assert_eq!(r.method, "GET");
+        assert_eq!(r.path, "/pods/p");
+        ok(running_pod())
+    })
+    .await;
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
+    selected_fixture(dir);
+    let root = dir.join("my project");
+    let sub = root.join("nested");
+    fs::create_dir_all(&sub).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&root)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(root.join(".gitignore"), "private/\nlocal.env\n").unwrap();
+    fs::write(root.join(".fastgpuignore"), "# test\nartifacts/\n").unwrap();
+    for file in [
+        "nested/.ssh/key",
+        ".aws/credentials",
+        ".git-credentials",
+        "pod.env",
+        ".env.local",
+        "id_ed25519",
+        ".npmrc",
+        "private/token",
+        "local.env",
+        "artifacts/out",
+    ] {
+        fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        fs::write(root.join(file), "fixture").unwrap();
+    }
+    stub_program(
+        dir,
+        "ssh",
+        r#"exec python3 -c 'import os,subprocess,sys
+cmd = sys.argv[-1].replace("/home/gpu",os.environ["HOME"]+"/pod")
+sys.exit(subprocess.call(["bash","-c",cmd]))' "$@""#,
+    );
+    stub_program(
+        dir,
+        "rsync",
+        r#"exec python3 -c 'import os,sys
+args=sys.argv[1:]
+args[-1]=args[-1].replace("gpu-p:/home/gpu",os.environ["HOME"]+"/pod")
+os.execv("/usr/bin/rsync", ["rsync"]+args)' "$@""#,
+    );
+    for value in ["first", "later"] {
+        fs::write(sub.join("code.txt"), value).unwrap();
+        let out = fixture_at(
+            dir,
+            &sub,
+            &server,
+            &[
+                "run",
+                "--",
+                "sh",
+                "-c",
+                "cat code.txt; printf '%s' \"$1\"; exit 37",
+                "test",
+                "literal $(false)",
+            ],
+        )
+        .await;
+        assert_eq!(out.status.code(), Some(37), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains(&format!("{value}literal $(false)")));
+    }
+    let mut runs = fs::read_dir(dir.join("pod/runs")).unwrap();
+    let project = runs.next().unwrap().unwrap().path();
+    assert!(runs.next().is_none());
+    for name in [
+        ".git",
+        "nested/.ssh",
+        ".aws",
+        ".git-credentials",
+        "pod.env",
+        ".env.local",
+        "id_ed25519",
+        ".npmrc",
+        "private",
+        "local.env",
+        "artifacts",
+    ] {
+        assert!(!project.join(name).exists(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn deploy_rejects_bad_ports_before_contacting_runpod() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = server(|_| panic!("preflight must not call RunPod")).await;
+    let mut app = app(dir.path(), &server);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let used = listener.local_addr().unwrap().port().to_string();
+    for port in ["0", "65536", &used] {
+        let err = dispatch(&mut app, &["deploy", "--local-port", port])
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("port"));
+    }
+    assert!(app.state.pending_name.is_empty());
+}
+
+#[tokio::test]
+async fn qwen4_checks_vram_before_creating_or_deploying() {
+    for existing in [false, true] {
+        let server = server(move |r| {
+            assert_eq!(r.method, "GET");
+            match r.path.as_str() {
+                "/pods?includeClusterPods=true" if existing => ok(json!({"pods":[running_pod()]})),
+                "/pods?includeClusterPods=true" => ok(json!({"pods":[]})),
+                "/pods/p" if existing => ok(running_pod()),
+                "/network-volumes/v" => ok(volume()),
+                path if path.starts_with("/catalog/gpus?") => ok(catalog()),
+                _ => panic!("unexpected request"),
+            }
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path(), &server);
+        if existing {
+            app.state.pod_id = "p".into();
+            app.state.managed = true;
+        }
+        let error = dispatch(&mut app, &["deploy", "qwen4-35b-a3b", "--min-vram", "16"])
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("48 GB"), "{error}");
+    }
+}
+
+#[test]
+fn compute_estimate_uses_last_start_and_only_running_time() {
+    let mut pod = Pod {
+        status: "RUNNING".into(),
+        started_at: Some("1970-01-01T01:00:00+01:00".into()),
+        cost: 1.5,
+        ..Pod::default()
+    };
+    assert_eq!(crate::status::runtime(&pod, 1800), Some((1800, 0.75)));
+    pod.status = "EXITED".into();
+    assert_eq!(crate::status::runtime(&pod, 1800), None);
 }

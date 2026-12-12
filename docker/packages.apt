@@ -23,3 +23,6 @@ libnuma1
 libgl1
 libglib2.0-0t64
 util-linux
+python3-dev
+ninja-build
+bubblewrap

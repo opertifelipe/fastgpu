@@ -1,2 +1,2 @@
-# Inference environment. Projects should use their own uv environments.
-vllm==0.33.0
+# Project-specific dependencies belong in the project environment.
+huggingface-hub==2.6.0

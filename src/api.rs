@@ -245,6 +245,8 @@ pub struct Pod {
     pub cost: f64,
     pub data_center_id: Option<String>,
     pub created_at: String,
+    #[serde(skip_serializing)]
+    pub started_at: Option<String>,
     pub mounts: Mounts,
     pub ssh: Ssh,
     pub gpu: PodGpu,

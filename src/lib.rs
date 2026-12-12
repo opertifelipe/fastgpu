@@ -8,7 +8,9 @@ mod lifecycle;
 mod models;
 mod output;
 mod process;
+mod project;
 mod ssh;
+mod status;
 mod volume;
 mod worker;
 

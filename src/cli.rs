@@ -5,7 +5,7 @@ use crate::{
         worker_ready,
     },
     models::{MODEL_ALIAS, preset, preset_aliases},
-    ssh::{quote, remote_path, shell_words},
+    ssh::remote_path,
     volume::VolumeCommand,
     worker::{Deployment, supervisor, worker_serve},
 };
@@ -77,8 +77,20 @@ pub enum Commands {
     },
     /// Create one Pod with a 200 GB container disk; refuse if any Pod exists
     Up(Up),
-    /// Terminate every Pod in the RunPod account and delete their disks
-    Down,
+    /// Delete this profile's Pod and its disposable disk
+    Down {
+        /// Also delete unrelated standalone Pods and their disks across the account
+        #[arg(long)]
+        all: bool,
+    },
+    /// Sync this project and execute a command on the running GPU
+    Run {
+        /// Allocate a terminal for the remote command
+        #[arg(long)]
+        tty: bool,
+        #[arg(last = true, required = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
     /// Open a shell in the Pod home or a repository
     ///
     /// Examples: fastgpu shell; fastgpu shell my-repo;
@@ -100,7 +112,7 @@ pub enum Commands {
     Push { source: String, destination: String },
     /// Download Pod files to this computer using rsync
     Pull { source: String, destination: String },
-    /// Serve a model with llama.cpp, Ollama, or vLLM and open its local tunnel
+    /// Serve a GGUF with llama.cpp and open its local tunnel
     ///
     /// Presets: qwen3.8-27b (default), qwen4-35b-a3b.
     /// Creates a Pod if none exists, or uses the single Pod created by up.
@@ -109,7 +121,7 @@ pub enum Commands {
     Undeploy,
     /// Show the available RunPod account credit in USD
     Balance,
-    /// Show all account Pods and local state without secret values
+    /// Show account Pods, runtime, estimated compute cost and live connectivity
     Status,
     // Internal protocol used by the matching container image.
     #[command(hide = true)]
@@ -173,43 +185,28 @@ impl Up {
 #[derive(Args)]
 pub struct Deploy {
     /// List downloadable presets locally
-    #[arg(long, conflicts_with_all = ["target", "engine", "name", "hf", "tokenizer", "modelfile", "args", "min_vram", "context", "local_port", "max_price"])]
+    #[arg(long, conflicts_with_all = ["target", "engine", "name", "args", "min_vram", "context", "local_port", "max_price", "reconnect"])]
     available: bool,
-    /// Preset alias, remote model path, or Hugging Face ID with --hf
+    /// Reopen the tunnel to the already running model without deploying
+    #[arg(long, conflicts_with_all = ["target", "engine", "name", "args", "min_vram", "context", "max_price"])]
+    reconnect: bool,
+    /// Preset alias or remote GGUF path
     #[arg(value_name = "MODEL_OR_PATH", default_value = MODEL_ALIAS)]
     target: String,
-    #[arg(
-        long,
-        default_value = "llama.cpp",
-        help = "Engine: llama.cpp, ollama, vllm"
-    )]
+    #[arg(long, default_value = "llama.cpp", value_parser = ["llama.cpp"], hide = true)]
     engine: String,
     #[arg(long, default_value = "", help = "Model name in the local API")]
     name: String,
-    #[arg(long, help = "Treat the model as a Hugging Face ID (vLLM)")]
-    hf: bool,
-    #[arg(
-        long,
-        default_value = "",
-        help = "vLLM tokenizer Hugging Face ID or remote path; required for GGUF"
-    )]
-    tokenizer: String,
-    #[arg(
-        long,
-        default_value = "",
-        help = "Remote Ollama Modelfile to use for import"
-    )]
-    modelfile: String,
     #[arg(
         long = "arg",
-        help = "Additional engine argument; repeatable, e.g. --arg=--enforce-eager"
+        help = "Additional engine argument; repeatable, e.g. --arg=--metrics"
     )]
     args: Vec<String>,
     #[arg(long, help = "Minimum GPU VRAM in GB when creating a Pod")]
     min_vram: Option<i64>,
     #[arg(
         long,
-        help = "Context length in tokens, 512..262144 (default: profile setting); must fit GPU memory"
+        help = "Context length in tokens, 131072..262144 for presets (default: 131072), 512..262144 for custom GGUF"
     )]
     context: Option<i64>,
     #[arg(
@@ -223,7 +220,10 @@ pub struct Deploy {
 #[derive(Subcommand)]
 pub enum WorkerCommand {
     Serve,
-    Ready,
+    Ready {
+        #[arg(long)]
+        wait: bool,
+    },
     Stop,
     Deploy,
 }
@@ -249,7 +249,7 @@ pub async fn execute() -> Result<()> {
     if matches!(&command, Commands::Deploy(d) if d.available) {
         return print_json(&preset_aliases().map(|alias| {
             let model = preset(alias).unwrap();
-            json!({"model":alias,"size_bytes":model.files.iter().map(|f| f.size).sum::<u64>()})
+            json!({"model":alias,"min_vram_gb":model.min_vram_gb,"size_bytes":model.files.iter().map(|f| f.size).sum::<u64>()})
         }));
     }
     crate::output::supervise(
@@ -266,7 +266,7 @@ impl App {
             Commands::Init { .. }
                 | Commands::Venv
                 | Commands::Up(_)
-                | Commands::Down
+                | Commands::Down { .. }
                 | Commands::Deploy(_)
                 | Commands::Undeploy
         ) {
@@ -321,9 +321,20 @@ impl App {
                 }
                 Ok(())
             }
-            Commands::Down => self.down().await,
-            Commands::Status => {
-                print_json(&json!({"pods":self.client()?.pods().await?,"local":self.state}))
+            Commands::Down { all } => self.down(all).await,
+            Commands::Status => self.status().await,
+            Commands::Run { tty, command } => {
+                if crate::output::enabled() && tty {
+                    return Err(crate::output::failure(
+                        "INVALID_ARGUMENT",
+                        2,
+                        "JSON mode disallows --tty",
+                    )
+                    .into());
+                }
+                let pod = self.selected(&self.client()?).await?;
+                let remote = self.sync_project(&pod).await?;
+                self.execute_at(&pod, &remote, tty, &command).await
             }
             Commands::Balance => {
                 print_json(&json!({"balance_usd":self.client()?.balance().await?}))
@@ -351,20 +362,7 @@ impl App {
                     command = vec!["bash".into(), "-l".into()];
                     tty = true;
                 }
-                self.remote(
-                    &pod,
-                    &[
-                        "bash",
-                        "-lc",
-                        &format!("cd -- {} && exec {}", quote(&remote), shell_words(&command)),
-                    ],
-                    None,
-                    false,
-                    tty,
-                    true,
-                )
-                .await?;
-                Ok(())
+                self.execute_at(&pod, &remote, tty, &command).await
             }
             Commands::Code { directory } => {
                 self.open_code(
@@ -422,7 +420,7 @@ impl App {
                 )
                 .into()),
                 WorkerCommand::Serve => worker_serve(),
-                WorkerCommand::Ready => worker_ready().await,
+                WorkerCommand::Ready { wait } => worker_ready(wait).await,
                 WorkerCommand::Stop => supervisor("stop").await,
                 WorkerCommand::Deploy => {
                     let mut data = Vec::new();
@@ -458,23 +456,30 @@ impl App {
             },
             engine: options.engine,
             target: options.target,
-            hf: options.hf,
-            tokenizer: options.tokenizer,
             args: options.args,
-            modelfile: options.modelfile,
             context: self.config.context_tokens,
             ..Deployment::default()
         };
-        if preset(&d.target).is_none() && !d.hf {
+        let preset = preset(&d.target);
+        if preset.is_none() {
             d.target = model_path(&d.target)?;
         }
-        if !d.modelfile.is_empty() {
-            d.modelfile = model_path(&d.modelfile)?;
+        if !options.reconnect {
+            validate_deployment(&d)?;
+            if self.config.min_vram_gb < 1
+                || !self.config.max_price.is_finite()
+                || self.config.max_price < 0.0
+            {
+                bail!("invalid VRAM requirement or price limit");
+            }
+            if let Some(model) = &preset {
+                self.config.min_vram_gb = self.config.min_vram_gb.max(model.min_vram_gb);
+            }
+        } else if options.local_port.is_none() && self.state.tunnel_port != 0 {
+            self.config.local_port = self.state.tunnel_port;
         }
-        if ["/", "home:"].iter().any(|p| d.tokenizer.starts_with(p)) {
-            d.tokenizer = model_path(&d.tokenizer)?;
-        }
-        validate_deployment(&d)?;
+        let port = self.config.local_port;
+        let reuse = self.check_port(&self.state.pod_id, port).await?;
         let api = self.client()?;
         let pods: Vec<_> = api
             .pods()
@@ -483,13 +488,18 @@ impl App {
             .filter(|p| p.status != "TERMINATED")
             .collect();
         let pod = match pods.as_slice() {
+            [] if options.reconnect => bail!("no running Pod to reconnect to"),
+            [] if preset.is_none() && !std::path::Path::new(&d.target).starts_with(DATA_DIR) => {
+                bail!("custom GGUF files on the disposable disk require fastgpu up and fastgpu push first")
+            }
             [] => {
+                if reuse { self.check_port("", port).await?; }
                 self.config.container_disk_gb = 200;
                 self.up("small", false).await?
             }
-            [pod] if pod.id == self.state.pod_id => self.selected(&api).await?,
+            [pod] if self.state.managed && pod.id == self.state.pod_id => self.selected(&api).await?,
             _ => return Err(crate::output::failure("CONFLICT", 6,
-                "deploy requires the single Pod created by fastgpu up; inspect fastgpu status and run fastgpu down before creating another").into()),
+                "deploy requires the single Pod created by fastgpu up; inspect fastgpu status before creating another").into()),
         };
         if !pod
             .mounts
@@ -501,32 +511,50 @@ impl App {
                 "the Pod does not have the selected Network Volume mounted at {DATA_DIR}; check fastgpu config and fastgpu status"
             );
         }
+        if !options.reconnect
+            && let Some(model) = preset
+            && pod.gpu.memory.round() < model.min_vram_gb as f64
+        {
+            bail!(
+                "{} needs a GPU with at least {} GB VRAM. Selected GPU reports {} GB. Use fastgpu up --min-vram {} when creating a replacement",
+                d.target,
+                model.min_vram_gb,
+                pod.gpu.memory,
+                model.min_vram_gb
+            );
+        }
         self.check_worker(&pod).await?;
-        self.remote(
-            &pod,
-            &["fastgpu", "worker", "deploy"],
-            Some(&serde_json::to_vec(&d)?),
-            false,
-            false,
-            false,
-        )
-        .await?;
-        tokio::time::timeout(Duration::from_secs(20 * 60), async {
-            loop {
-                if self
-                    .remote_output(&pod, &["fastgpu", "worker", "ready"])
-                    .await
-                    .is_ok()
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_secs(3)).await;
-            }
-        })
-        .await
-        .context("model not ready: inspect fastgpu status or ~/.gpu/logs/inference.log through fastgpu shell; the Pod remains running")?;
-        self.tunnel(&pod, self.config.local_port).await?;
-        ready_model(&format!("http://127.0.0.1:{}", self.config.local_port), &d).await?;
+        if options.reconnect {
+            let model = self
+                .remote_output(&pod, &["fastgpu", "worker", "ready"])
+                .await
+                .context("no ready inference service to reconnect to")?;
+            d.model = model.trim().to_owned();
+        } else {
+            let started = tokio::time::Instant::now();
+            self.remote(
+                &pod,
+                &["fastgpu", "worker", "deploy"],
+                Some(&serde_json::to_vec(&d)?),
+                false,
+                false,
+                false,
+            )
+            .await?;
+            tokio::time::timeout(Duration::from_secs(20 * 60),
+                self.remote_output(&pod, &["fastgpu", "worker", "ready", "--wait"])
+            ).await
+                .context("model not ready: inspect ~/.gpu/logs/inference.log through fastgpu shell; the Pod remains running")?
+                .context("readiness check failed. Inspect fastgpu status and ~/.gpu/logs/inference.log")?;
+            eprintln!("Model ready in {:.1}s", started.elapsed().as_secs_f32());
+        }
+        let base = format!("http://127.0.0.1:{port}");
+        if options.reconnect && reuse && ready_model(&base, &d.model).await.is_err() {
+            self.close_tunnel(&pod).await;
+            self.save_state()?;
+        }
+        self.tunnel(&pod, port).await?;
+        ready_model(&base, &d.model).await?;
         crate::output::outputln!(
             "Engine: {}\nModel: {}\nBase URL: http://127.0.0.1:{}/v1",
             d.engine,

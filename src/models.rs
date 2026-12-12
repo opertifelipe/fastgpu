@@ -4,6 +4,7 @@ pub const MODEL_DIR: &str = "/home/gpu/data/llama.cpp-models";
 pub const DEPLOY_FILE: &str = "/home/gpu/.gpu/deployment.json";
 #[derive(Clone)]
 pub struct ModelPreset {
+    pub min_vram_gb: i64,
     pub files: Vec<ModelFile>,
 }
 #[derive(Clone)]
@@ -51,6 +52,7 @@ pub fn preset(alias: &str) -> Option<ModelPreset> {
         _ => return None,
     };
     Some(ModelPreset {
+        min_vram_gb: if alias == MODEL_ALIAS { 24 } else { 48 },
         files: files
             .into_iter()
             .map(|(file, sha256, size)| ModelFile {

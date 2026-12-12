@@ -1,6 +1,6 @@
 use crate::{
     config::{atomic_json, lock_file},
-    engines::{deployment_fingerprint, engine_command, engine_env, validate_deployment},
+    engines::{deployment_fingerprint, engine_command, validate_deployment},
     models::{DEPLOY_FILE, MODEL_DIR, ModelFile, ModelPreset, preset, valid_model},
     process,
 };
@@ -24,14 +24,8 @@ pub struct Deployment {
     pub model: String,
     pub engine: String,
     pub target: String,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub hf: bool,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub tokenizer: String,
     #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "null_args")]
     pub args: Vec<String>,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub modelfile: String,
     pub context: i64,
     pub sha256: String,
 }
@@ -82,7 +76,12 @@ pub fn verify_model(file: &Path, model: &ModelFile) -> Result<()> {
     {
         return Ok(());
     }
-    if hash_file(&mut File::open(file)?)? != model.sha256 {
+    let digest = hash_file(&mut File::open(file)?)?;
+    let after = fs::metadata(file)?;
+    if after.len() != metadata.len() || modified(&after) != modified(&metadata) {
+        bail!("model changed during verification");
+    }
+    if digest != model.sha256 {
         bail!("invalid GGUF checksum: {}", file.display());
     }
     atomic_json(
@@ -133,8 +132,9 @@ async fn download_file(dir: &Path, model: &ModelFile) -> Result<()> {
         .mode(0o644)
         .open(&partial)?;
     let mut offset = file.metadata()?.len();
-    if offset > model.size {
-        bail!("partial download is larger than the model: move it before retrying");
+    if offset > model.size || (offset == model.size && verify_model(&partial, model).is_err()) {
+        file.set_len(0)?;
+        offset = 0;
     }
     let required = model.size - offset + (1 << 30);
     if fs2::available_space(dir)? < required {
@@ -191,7 +191,12 @@ async fn download_file(dir: &Path, model: &ModelFile) -> Result<()> {
     }
     file.sync_all()?;
     drop(file);
-    verify_model(&partial, model)?;
+    if let Err(error) = verify_model(&partial, model) {
+        if offset >= model.size {
+            fs::remove_file(&partial)?;
+        }
+        return Err(error);
+    }
     fs::rename(&partial, &dest)?;
     let _ = fs::rename(
         format!("{}.verified.json", partial.display()),
@@ -219,9 +224,6 @@ pub fn worker_serve() -> Result<()> {
         bail!("model changed: run fastgpu deploy again before restarting the service");
     }
     let (name, args) = engine_command(&deployment);
-    let error = std::process::Command::new(name)
-        .args(args)
-        .envs(engine_env())
-        .exec();
+    let error = std::process::Command::new(name).args(args).exec();
     Err(error).context("could not execute inference engine")
 }

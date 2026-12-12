@@ -15,7 +15,7 @@ for dir in "$data" "$data/llama.cpp-models" "$data/hf_models"; do
     fi
 done
 state=/home/gpu/.gpu
-install -d -o gpu -g gpu /home/gpu "$state" "$state/logs" "$state/ollama" /home/gpu/.cache
+install -d -o gpu -g gpu /home/gpu "$state" "$state/logs" /home/gpu/.cache
 if [[ ! -f /home/gpu/.profile ]]; then
     install -o gpu -g gpu -m 644 /etc/skel/.profile /home/gpu/.profile
     install -o gpu -g gpu -m 644 /etc/skel/.bashrc /home/gpu/.bashrc
@@ -24,7 +24,7 @@ install -d -m 755 /etc/ssh/authorized_keys
 printf '%s\n' "$PUBLIC_KEY" > /etc/ssh/authorized_keys/gpu
 chmod 644 /etc/ssh/authorized_keys/gpu
 cat > /etc/profile.d/gpu.sh <<'PROFILE'
-export PATH=/opt/vllm/bin:/opt/llama:/usr/local/bin:$PATH
+export PATH=/opt/python/bin:/opt/llama:/usr/local/bin:$PATH
 export LD_LIBRARY_PATH=/opt/llama:/usr/local/cuda/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 PROFILE
 # SSH sessions do not automatically inherit the container's environment.

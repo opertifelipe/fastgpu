@@ -1,8 +1,8 @@
 <img src="logo/fastgpu-logo.svg" alt="fastgpu logo" width="420">
 
-A Rust CLI for using **one disposable RunPod GPU Pod** as an extension of your computer: Git repositories, SSH, VS Code, file transfers, and inference through llama.cpp, Ollama, or vLLM.
+A Rust CLI for using **one disposable RunPod GPU Pod** as an extension of your computer. Run local projects remotely, use SSH or VS Code, and serve GGUF models through llama.cpp on localhost.
 
-`fastgpu up` creates a Pod with a **200 GB container disk**. Change its size with `--disk GB`. The selected RunPod Network Volume is mounted at **`/home/gpu/data`**. Any existing Pod blocks startup. **`fastgpu down` deletes standalone Pods across the account and discards their container disks.** Files on the Network Volume survive.
+`fastgpu up` creates a Pod with a **200 GB container disk**. Change its size with `--disk GB`. The selected RunPod Network Volume is mounted at **`/home/gpu/data`**. Any existing Pod blocks startup. **`fastgpu down` deletes only the Pod managed by this profile and its container disk.** Files on the Network Volume survive.
 
 ## Install
 
@@ -18,7 +18,7 @@ make install
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Remote operations require OpenSSH and rsync. Repository cloning also requires local Git. Editing Pod environment variables requires Vim. VS Code access requires local `code` and the Remote - SSH extension.
+Remote operations require OpenSSH and rsync. Cloning and running Git projects also require local Git. Editing Pod environment variables requires Vim. VS Code access requires local `code` and the Remote - SSH extension.
 
 ## Start a Pod
 
@@ -50,6 +50,20 @@ fastgpu up
 The default image is `felipeoperti/fastgpu-workspace:latest`. An SSH key is generated if needed. No Pod is created by `init`. In a terminal, `init` opens the environment file; without a terminal, it creates the file for later editing.
 
 `up` selects a compatible On-Demand NVIDIA GPU, creates a new Pod, and waits for SSH. It never resumes or reuses an existing Pod. Stopped Pods also block startup. GPU selection uses the volume's data center and the `--small`, `--medium`, `--large`, and `--xlarge` size bands; `--small` is the default.
+
+## Run a local project on the GPU
+
+From your local project directory, with a Pod running, execute your usual command through fastgpu.
+
+```sh
+fastgpu run -- python train.py
+# Or use dependencies declared in pyproject.toml
+fastgpu run -- uv run python train.py
+```
+
+Edit locally and repeat. Each invocation syncs changes, including uncommitted files, and runs from the corresponding directory on the Pod. Git ignores, common credential exclusions and your optional `.fastgpuignore` apply. Outside Git, the current folder is the project.
+
+The sync is one way. Destination-only files stay on the Pod, including files deleted locally. Save important results under `/home/gpu/data` or use `pull` with the printed remote path before `down`. The image includes Python and uv. Declare training dependencies such as PyTorch in your project.
 
 ## Pod environment variables
 
@@ -91,26 +105,26 @@ The image provides a normal `/home/gpu` directory on the container disk. Reposit
 
 List the downloadable presets with `fastgpu deploy --available`. This works offline.
 
-| Preset | Download | Format |
-| --- | --- | --- |
-| `qwen3.8-27b` (default) | 16.5 GB | UD-Q4_K_M GGUF |
-| `qwen4-35b-a3b` | 32.9 GB | Q4_K_M, three GGUF parts |
+| Preset | Download | Minimum VRAM | Format |
+| --- | --- | --- | --- |
+| `qwen3.8-27b` (default) | 16.5 GB | 24 GB | UD-Q4_K_M GGUF |
+| `qwen4-35b-a3b` | 32.9 GB | 48 GB | Q4_K_M, three GGUF parts |
 
 ```sh
-fastgpu deploy qwen3.8-27b --context 16384
+fastgpu deploy qwen3.8-27b
 curl http://127.0.0.1:8080/v1/models
 fastgpu undeploy
 ```
 
-`deploy` uses the single Pod created by this profile, or creates one if the account has none. It downloads and verifies missing preset files, starts one inference service, waits for readiness, and opens an SSH tunnel to localhost. GGUF presets are saved in `~/data/llama.cpp-models`. Hugging Face Hub downloads use `~/data/hf_models`. A replacement Pod reuses these files when it mounts the same volume. Context length must fit GPU memory.
+Both coding presets default to **131072 tokens** with Flash Attention and a Q8_0 KV cache. The worker checks the effective context. A smaller context fails the readiness check. VRAM thresholds guide selection, and actual memory use also depends on the GPU and runtime.
 
-Custom GGUF files and checkpoints remain supported:
+`deploy` uses the single Pod managed by this profile. **It can create a paid small Pod if the account has none.** For Qwen4, select a 48 GB or larger GPU before deployment if the small price band has insufficient capacity. Preset files persist in `~/data/llama.cpp-models` and Hugging Face Hub downloads in `~/data/hf_models`.
+
+If a connection drops, run `fastgpu deploy --reconnect` to reopen the tunnel without restarting inference. For custom GGUF files on a running Pod, use the following commands.
 
 ```sh
 fastgpu push ./custom.gguf models
 fastgpu deploy models/custom.gguf --name custom --context 4096
-fastgpu deploy models/custom.gguf --engine ollama --name custom --context 4096
-fastgpu deploy --engine vllm --hf ORGANIZATION/MODEL --context 4096
 ```
 
 `undeploy` stops inference and closes the tunnel, keeping the Pod and its compute charges running.
@@ -124,19 +138,19 @@ fastgpu pull YOUR_REPO/outputs/ ./outputs
 fastgpu down
 ```
 
-`status` lists account Pods even when local state is missing. `balance` shows the available RunPod account credit in USD as `balance_usd`.
+`status` distinguishes managed and other Pods, estimates compute spending since startup, and checks SSH and the local model API. Use `--json` for the account and profile snapshot. `balance` shows the available RunPod account credit in USD as `balance_usd`.
 
-`down` also targets standalone Pods created outside fastgpu. RunPod requires cluster member Pods to be removed through their parent cluster. Volume storage charges continue after `down`. To permanently delete a detached volume and all its data, use `fastgpu volume delete ID_OR_NAME --confirm VOLUME_ID`.
+**`down --all` also deletes unrelated standalone Pods in this account.** RunPod requires cluster member Pods to be removed through their parent cluster. Volume storage charges continue after `down`. To permanently delete a detached volume and all its data, use `fastgpu volume delete ID_OR_NAME --confirm VOLUME_ID`.
 
 ## Commands
 
-`init`, `config`, `venv`, `volume list|create|delete`, `up`, `down`, `clone`, `shell`, `code`, `push`, `pull`, `deploy`, `undeploy`, `balance`, `status`.
+`init`, `config`, `venv`, `volume list|create|delete`, `up`, `down`, `run`, `clone`, `shell`, `code`, `push`, `pull`, `deploy`, `undeploy`, `balance`, `status`.
 
 See the [complete manual](docs/manual.md) for flags, environment syntax, automation, and troubleshooting, and [design decisions](DESIGN.md) for architecture.
 
 ## Build and validate
 
-The client and image use worker protocol version **0.5.0**. The npm release workflow tests and publishes the matching Docker image before publishing the CLI. Rebuild custom images when updating the worker. Older images require the previous storage layout and are incompatible.
+The client and image use worker protocol version **0.6.0**. The npm release workflow tests and publishes the matching Docker image before publishing the CLI. Rebuild custom images when updating the worker. Older workers are incompatible with this release.
 
 ```sh
 make test
@@ -149,7 +163,7 @@ To install an npm package built from this checkout:
 
 ```sh
 make npm-package
-npm install -g ./dist/fastgpu-0.5.0.tgz
+npm install -g ./dist/fastgpu-0.6.0.tgz
 ```
 
 Use the filename printed by `make npm-package` if the package version changes. Updating the client does not publish an image or update an existing Pod. Back up files with `pull`, run `down`, select the rebuilt image with `init --image TAG`, then run `up`.

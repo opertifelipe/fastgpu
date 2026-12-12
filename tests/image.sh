@@ -47,7 +47,9 @@ test -d /home/gpu/data/hf_models
 test -d /home/gpu/.gpu/logs
 test ! -e /home/gpu/.vscode-server
 test -x /opt/llama/llama-server
-command -v ollama >/dev/null
+llama-server --version
+! command -v ollama && ! command -v vllm || exit 1
+for tool in gh codex uv python; do command -v "$tool" >/dev/null; done
 command -v sshd >/dev/null
 cat > /run/gpu/verify-env.sh <<'ENV_CHECK'
 test "$HOME" = /home/gpu
@@ -93,7 +95,7 @@ docker exec --user gpu "$container" bash -ec '
     test -f /home/gpu/data/llama.cpp-models/smoke.gguf
     cmp /opt/gpu/codex-AGENTS.md /home/gpu/.codex/AGENTS.md
 '
-docker exec -i --user gpu "$container" /opt/vllm/bin/python - <<'PYTHON'
+docker exec -i --user gpu "$container" /opt/python/bin/python - <<'PYTHON'
 from huggingface_hub import constants, hf_hub_download
 from pathlib import Path
 path = hf_hub_download("fixture/model", "config.json", revision="a"*40, local_files_only=True)
